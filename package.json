@@ -1,0 +1,19 @@
+{
+  "name": "running_catmeme",
+  "version": "1.0.0",
+  "description": "猫 meme 球：WASD 移动、鼠标视角、空格跳跃的 3D 小网页",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --watch",
+    "test": "node --test tests/",
+    "serve": "node tools/serve.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

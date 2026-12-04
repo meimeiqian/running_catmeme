@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>猫 meme 球</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+  body {
+    font: 13px/1.4 -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    color: #7b8492;
+    -webkit-user-select: none; user-select: none;
+  }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; outline: none; }
+  #stage:active { cursor: grabbing; }
+  .hud { position: fixed; pointer-events: none; }
+  .pill {
+    padding: 6px 12px; border-radius: 999px; white-space: nowrap;
+    background: rgba(255, 255, 255, .88); border: 1px solid #e7eaee;
+    box-shadow: 0 1px 4px rgba(20, 30, 50, .05);
+  }
+  #top { top: 16px; left: 18px; display: flex; gap: 8px; align-items: center; }
+  #top .name { color: #4a5361; font-weight: 600; }
+  #speed { color: #3d4654; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #hint { left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; }
+  #hint span { display: inline-flex; align-items: center; gap: 4px; }
+  kbd {
+    display: inline-block; min-width: 12px; padding: 1px 6px; border-radius: 5px; text-align: center;
+    border: 1px solid #d9dee5; background: #f6f7f9; color: #4a5361; font: inherit; font-size: 12px;
+  }
+  #lock-tip { top: 16px; left: 50%; transform: translateX(-50%); transition: opacity .25s; }
+  #lock-tip.hidden { opacity: 0; }
+  #fail {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #6b7280; font-size: 15px; background: #fff;
+  }
+  #fail[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="stage" tabindex="0"></canvas>
+
+<div id="top" class="hud">
+  <div class="pill name">猫 meme 球</div>
+  <div class="pill">速度 <span id="speed">0.0</span></div>
+</div>
+
+<div id="lock-tip" class="hud pill">点击画面，用鼠标控制视角（Esc 释放）</div>
+
+<div id="hint" class="hud pill">
+  <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动</span>
+  <span>鼠标 视角</span>
+  <span><kbd>空格</kbd> 跳跃（按住跳得更高）</span>
+  <span>滚轮 缩放</span>
+</div>
+
+<div id="fail" hidden></div>
+
+<script>/*__BUNDLE__*/</script>
+</body>
+</html>

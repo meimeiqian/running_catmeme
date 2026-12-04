@@ -1,0 +1,193 @@
+// 猫的走 / 滚切换、回正、收放四肢、挤压的单元测试：node --test tests/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { Cat } from '../src/cat.js';
+import { BALL_RADIUS } from '../src/physics.js';
+
+const DT = 1 / 60;
+
+function makeCat() {
+  return new Cat(new THREE.Texture());
+}
+
+/** 以固定水平速度推进若干秒（默认落地），并把移动方向告诉猫。 */
+function run(cat, seconds, state = {}) {
+  const vx = state.vx || 0;
+  const vz = state.vz || 0;
+  if (Math.hypot(vx, vz) > 0.8) cat.setFacing(Math.atan2(vx, vz));
+  const n = Math.round(seconds / DT);
+  for (let i = 0; i < n; i++) cat.update(DT, { vx: 0, vz: 0, grounded: true, time: i * DT, ...state });
+}
+
+const dirOf = (cat, x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(cat.root.quaternion);
+
+/** 世界空间里的一点，经过形变后到了哪里（相对球心）。 */
+function deformWorld(cat, x, y, z) {
+  const p = new THREE.Vector3(x, y, z).applyQuaternion(cat.root.quaternion.clone().invert());
+  return p.applyMatrix4(cat.deform.matrix).applyQuaternion(cat.root.quaternion);
+}
+
+/** 脚的最低点离球心有多远（按四肢当前的摆动角度算，再算上身体抬高）。 */
+function footReach(cat, l) {
+  const tip = new THREE.Vector3(0, -0.515 * l.pivot.scale.x, 0).applyQuaternion(l.pivot.quaternion).add(l.pivot.position);
+  tip.y += cat.model.position.y;
+  return tip.length();
+}
+
+const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
+
+test('速度不超过 10 时是走：保持直立、面朝移动方向、四肢摆动', () => {
+  const cat = makeCat();
+  let swing = 0;
+  for (let i = 0; i < 18; i++) {
+    run(cat, DT, { vx: 6, vz: -8 }); // 速度 10，正好在上限
+    swing = Math.max(swing, Math.abs(cat.limbs[0].pivot.rotation.x));
+  }
+  assert.equal(cat.rolling, false);
+  const up = dirOf(cat, 0, 1, 0);
+  const fwd = dirOf(cat, 0, 0, 1);
+  assert.ok(up.y > 0.99, `up.y ${up.y}`); // 只有一点前倾
+  assert.ok(fwd.x * 0.6 + fwd.z * -0.8 > 0.99, `面朝移动方向：${fwd.x}, ${fwd.z}`);
+  assert.ok(near(cat.limbs[0].pivot.scale.x, 1), '四肢没有收起');
+  assert.ok(swing > 0.3, `四肢应当摆动，${swing}`);
+});
+
+test('速度超过 10 时整只猫像球一样滚：转过的角度 = 路程 / 半径', () => {
+  const cat = makeCat();
+  const v = 15;
+  const T = 0.15;
+  run(cat, T, { vx: v, vz: 0 });
+  assert.equal(cat.rolling, true);
+  const ang = 2 * Math.acos(Math.min(1, Math.abs(cat.root.quaternion.w)));
+  assert.ok(near(ang, (v * T) / BALL_RADIUS), `角度 ${ang}`);
+  // 朝 +X 滚：球顶倒向 +X（转轴是 上 × 速度方向 = -Z）
+  const up = dirOf(cat, 0, 1, 0);
+  assert.ok(near(up.x, Math.sin(ang)) && near(up.y, Math.cos(ang)), `up ${up.x}, ${up.y}`);
+});
+
+test('滚动方向跟着速度方向走', () => {
+  const a = makeCat();
+  run(a, 0.1, { vx: 0, vz: 15 }); // 朝 +Z
+  assert.ok(dirOf(a, 0, 1, 0).z > 0.5);
+  const b = makeCat();
+  run(b, 0.1, { vx: -15, vz: 0 }); // 朝 -X
+  assert.ok(dirOf(b, 0, 1, 0).x < -0.5);
+});
+
+test('在 10 附近不来回切换', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 10, vz: 0 }); // 正好 10：走
+  assert.equal(cat.rolling, false);
+  run(cat, 0.3, { vx: 10.1, vz: 0 }); // 刚过 10：开始滚
+  assert.equal(cat.rolling, true);
+  run(cat, 0.3, { vx: 9.9, vz: 0 }); // 刚降回 10 以下：还在滚
+  assert.equal(cat.rolling, true);
+  run(cat, 0.3, { vx: 9.7, vz: 0 }); // 再低一点：转回直立
+  assert.equal(cat.rolling, false);
+});
+
+test('滚动时耳朵、四肢、尾巴都收在球面以内，身体落到球心高度', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 15, vz: 0 });
+  const parts = [...cat.ears, ...cat.limbs.map((l) => l.pivot), cat.tail];
+  // 各部件包围球半径的保守估计（× 当前缩放）
+  const reach = [0.7, 0.7, 0.6, 0.6, 0.6, 0.6, 1.25];
+  parts.forEach((p, i) => {
+    assert.ok(p.scale.x < 0.4, `缩放 ${p.scale.x}`);
+    assert.ok(p.position.length() + reach[i] * p.scale.x < 1, `部件 ${i} 伸出球面：${p.position.length() + reach[i] * p.scale.x}`);
+  });
+  assert.ok(near(cat.model.position.y, 0, 1e-3), `lift ${cat.model.position.y}`);
+});
+
+test('刚超过 10 开始滚的那几帧，四肢也收得够快，不会穿出球面', () => {
+  const cat = makeCat();
+  for (let i = 0; i < 8; i++) {
+    run(cat, DT, { vx: 0, vz: 11 });
+    for (const l of cat.limbs) assert.ok(footReach(cat, l) < 1, `第 ${i + 1} 帧脚伸出球面：${footReach(cat, l)}`);
+  }
+});
+
+test('速度降回 10 以下：转回直立接着走，面朝移动方向', () => {
+  const cat = makeCat();
+  run(cat, 0.37, { vx: 0, vz: 15 }); // 滚了 5.55 弧度
+  run(cat, 0.6, { vx: 9, vz: 0 }); // 降到 9：边走边转正
+  assert.equal(cat.rolling, false);
+  assert.equal(cat.recover, 1);
+  const up = dirOf(cat, 0, 1, 0);
+  const fwd = dirOf(cat, 0, 0, 1);
+  assert.ok(up.y > 0.99, `up.y ${up.y}`);
+  assert.ok(fwd.x > 0.99, `fwd.x ${fwd.x}`);
+  assert.ok(near(cat.limbs[0].pivot.scale.x, 1, 0.01));
+  assert.ok(near(cat.ears[0].scale.x, 1, 0.01));
+});
+
+test('从滚动转回直立时略微过冲，耳朵四肢弹出时也带一点过冲', () => {
+  const cat = makeCat();
+  run(cat, 0.08, { vx: 15, vz: 0 }); // 倾斜 1.2 弧度
+  const lean = dirOf(cat, 0, 1, 0).clone().setY(0).normalize(); // 倒向的方向
+  let minLean = Infinity;
+  let maxScale = 0;
+  for (let i = 0; i < 60; i++) {
+    cat.update(DT, { vx: 0, vz: 0, grounded: true, time: i * DT });
+    minLean = Math.min(minLean, dirOf(cat, 0, 1, 0).dot(lean));
+    maxScale = Math.max(maxScale, cat.limbs[0].pivot.scale.x);
+  }
+  assert.ok(minLean < -0.03, `应当先晃过头，min ${minLean}`);
+  assert.ok(Math.abs(dirOf(cat, 0, 1, 0).dot(lean)) < 1e-9, '最后稳稳站直');
+  assert.ok(maxScale > 1.03 && maxScale < 1.25, `弹出过冲 ${maxScale}`);
+});
+
+test('速度降到阈值以下就转正，不必等落地', () => {
+  const cat = makeCat();
+  run(cat, 0.08, { vx: 15, vz: 0 });
+  for (let i = 0; i < 24; i++) cat.update(DT, { vx: 5, vz: 0, grounded: false, time: 0 });
+  assert.equal(cat.rolling, false);
+  assert.ok(dirOf(cat, 0, 1, 0).y > 0.99);
+});
+
+test('走的时候再次加速：从当前姿态接着滚', () => {
+  const cat = makeCat();
+  run(cat, 0.08, { vx: 15, vz: 0 });
+  run(cat, 0.1, { vx: 8, vz: 0 }); // 转正到一半
+  const q = cat.root.quaternion.clone();
+  run(cat, DT, { vx: 15, vz: 0 });
+  assert.equal(cat.rolling, true);
+  const d = cat.root.quaternion.clone().multiply(q.clone().invert());
+  const ang = 2 * Math.acos(Math.min(1, Math.abs(d.w)));
+  assert.ok(near(ang, 15 * DT, 1e-6), `这一帧转了 ${ang}`);
+});
+
+test('撞墙挤压沿世界空间法线，与猫当前滚到哪里无关', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 14, vz: 6 }); // 任意姿态
+  cat.squash(1, 0, 0, 0.3); // 墙在 -X 一侧，墙面法线 +X
+  cat.update(0, { vx: 0, vz: 0, grounded: true, time: 0 });
+  const contact = deformWorld(cat, -1, 0, 0);
+  const far = deformWorld(cat, 1, 0, 0);
+  const top = deformWorld(cat, 0, 1, 0);
+  const side = deformWorld(cat, 0, 0, 1);
+  assert.ok(near(contact.x, -1) && near(contact.y, 0) && near(contact.z, 0), `接触点不动：${contact.x}, ${contact.y}, ${contact.z}`);
+  assert.ok(near(far.x, 2 * 0.7 - 1), `对面被压到 ${far.x}`);
+  assert.ok(near(top.y, 1), `水平撞击不在竖直方向鼓出：${top.y}`);
+  assert.ok(near(side.z, 1 / Math.sqrt(0.7)), `侧向鼓出 ${side.z}`);
+});
+
+test('落地挤压以地面接触点为锚点', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 0, vz: 15 });
+  cat.squash(0, 1, 0, 0.3);
+  cat.update(0, { vx: 0, vz: 0, grounded: true, time: 0 });
+  assert.ok(near(deformWorld(cat, 0, -1, 0).y, -1), '脚底不动');
+  assert.ok(near(deformWorld(cat, 0, 1, 0).y, 2 * 0.7 - 1), '头顶压低');
+  assert.ok(near(deformWorld(cat, 1, 0, 0).x, 1 / Math.sqrt(0.7)), '四周鼓出');
+});
+
+test('reset 回到初始直立姿态', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 14, vz: -6 });
+  cat.reset();
+  assert.equal(cat.rolling, false);
+  assert.ok(dirOf(cat, 0, 1, 0).y > 1 - 1e-9);
+  assert.ok(near(cat.limbs[0].pivot.scale.x, 1));
+});

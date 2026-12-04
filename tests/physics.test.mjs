@@ -1,0 +1,229 @@
+// 物理模块的单元测试：node --test tests/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Vector3 } from 'three';
+import { BALL_RADIUS, TUNING, createBall, createWorld, stepBall } from '../src/physics.js';
+
+const DT = 1 / 240;
+const IDLE = { x: 0, z: 0, jumpHeld: false, jumpPressed: false };
+
+function run(ball, world, seconds, inputFn = () => IDLE, onStep) {
+  const events = [];
+  const steps = Math.round(seconds / DT);
+  for (let i = 0; i < steps; i++) {
+    const input = inputFn(i * DT, ball);
+    const stepEvents = [];
+    stepBall(ball, input, DT, world, stepEvents);
+    events.push(...stepEvents);
+    if (onStep) onStep(ball, stepEvents);
+  }
+  return events;
+}
+
+function ballAt(x, y, z, vx = 0, vy = 0, vz = 0) {
+  const b = createBall();
+  b.pos.set(x, y, z);
+  b.vel.set(vx, vy, vz);
+  return b;
+}
+
+const EMPTY = createWorld([]);
+// 一堵沿 X 方向的长墙：位于 z = -10，厚 1，高 1.2
+const WALL = createWorld([{ x: 0, z: -10, w: 20, h: 1.2, d: 1, yaw: 0 }]);
+// 旋转 45° 的方柱：中心 (6, 0)
+const PILLAR = createWorld([{ x: 6, z: 0, w: 2, h: 2, d: 2, yaw: Math.PI / 4 }]);
+
+test('静止时稳稳停在地面上', () => {
+  const b = createBall();
+  run(b, EMPTY, 1);
+  assert.ok(Math.abs(b.pos.y - BALL_RADIUS) < 1e-6);
+  assert.equal(b.grounded, true);
+  assert.ok(b.vel.length() < 1e-6);
+});
+
+test('有输入时加速到最大速度，无输入时停下', () => {
+  const b = createBall();
+  run(b, EMPTY, 1, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
+  assert.ok(Math.abs(Math.hypot(b.vel.x, b.vel.z) - TUNING.maxSpeed) < 1e-6);
+  assert.ok(b.pos.z < -5);
+  run(b, EMPTY, 1);
+  assert.ok(Math.hypot(b.vel.x, b.vel.z) < 1e-6);
+});
+
+test('轻点空格是小跳，按住空格跳得更高', () => {
+  const apex = (hold) => {
+    const b = createBall();
+    let top = 0;
+    let first = true;
+    run(b, EMPTY, 1.5, () => {
+      const input = { x: 0, z: 0, jumpHeld: hold, jumpPressed: first };
+      first = false;
+      return input;
+    }, (ball) => { top = Math.max(top, ball.pos.y - BALL_RADIUS); });
+    return top;
+  };
+  const tap = apex(false);
+  const held = apex(true);
+  assert.ok(tap > 0.5 && tap < 1.2, `tap apex ${tap}`);
+  assert.ok(held > 2.8 && held < 3.4, `held apex ${held}`);
+  assert.ok(held > tap * 2.5);
+});
+
+test('一直按住空格会连续起跳', () => {
+  const b = createBall();
+  const events = run(b, EMPTY, 3, () => ({ x: 0, z: 0, jumpHeld: true, jumpPressed: false }));
+  assert.ok(events.filter((e) => e.type === 'jump').length >= 3);
+});
+
+test('按住空格时落地不回弹，立刻进入下一跳', () => {
+  const count = (hold) => {
+    const b = createBall();
+    let first = true;
+    let rebounds = 0; // 落地后速度仍向上的次数
+    const events = run(b, EMPTY, 2, () => {
+      const input = { x: 0, z: 0, jumpHeld: hold, jumpPressed: !hold && first };
+      first = false;
+      return input;
+    }, (ball, evs) => {
+      if (evs.some((e) => e.type === 'land') && ball.vel.y > 0.5) rebounds++;
+    });
+    return { rebounds, jumps: events.filter((e) => e.type === 'jump').length };
+  };
+  const held = count(true);
+  const free = count(false);
+  assert.equal(held.rebounds, 0);
+  assert.ok(held.jumps >= 3, `jumps ${held.jumps}`); // 一次约 0.93 秒，2 秒内应连跳 3 次
+  assert.equal(free.jumps, 1);
+  assert.ok(free.rebounds >= 1, '不按空格时落地照常小幅回弹');
+});
+
+test('正撞墙：反弹速度与撞击速度成正比，撞得越快弹得越远', () => {
+  const hit = (speed) => {
+    const b = ballAt(0, BALL_RADIUS, -9.45, 0, 0, -speed);
+    let out = null;
+    run(b, WALL, 2, () => IDLE, (ball, evs) => {
+      const e = evs.find((x) => x.type === 'bounce');
+      if (e && !out) out = { speed: e.speed, vz: ball.vel.z };
+    });
+    return { ...out, z: b.pos.z };
+  };
+  const slow = hit(4);
+  const fast = hit(TUNING.maxSpeed);
+  assert.ok(slow && fast);
+  assert.ok(Math.abs(slow.vz - slow.speed * TUNING.wallRestitution) < 1e-9);
+  assert.ok(Math.abs(fast.vz - fast.speed * TUNING.wallRestitution) < 1e-9);
+  assert.ok(fast.speed > slow.speed * 2);
+  assert.ok(fast.z - slow.z > 1.0, `fast z ${fast.z}, slow z ${slow.z}`);
+});
+
+test('斜撞墙：按法线镜像反弹，切向速度不变', () => {
+  const b = ballAt(0, BALL_RADIUS, -9.45, 6, 0, -8);
+  let seen = null;
+  run(b, WALL, 0.2, () => IDLE, (ball, evs) => {
+    const e = evs.find((x) => x.type === 'bounce');
+    if (e && !seen) seen = { vx: ball.vel.x, vz: ball.vel.z, speed: e.speed };
+  });
+  assert.ok(seen);
+  assert.ok(Math.abs(seen.vx - 6) < 0.3, `切向 ${seen.vx}`);
+  assert.ok(Math.abs(seen.vz - seen.speed * TUNING.wallRestitution) < 1e-9);
+  assert.ok(seen.vz > 0);
+});
+
+test('撞旋转 45° 的方柱：反弹方向由接触面法线决定', () => {
+  // 方柱的一个斜面法线为 (-0.707, 0, 0.707)；球沿 +X、以 z=1 撞向该面中部
+  const b = ballAt(4.172, BALL_RADIUS, 1.0, 9, 0, 0);
+  let seen = null;
+  run(b, PILLAR, 0.1, () => IDLE, (ball, evs) => {
+    const e = evs.find((x) => x.type === 'bounce');
+    if (e && !seen) seen = { vx: ball.vel.x, vz: ball.vel.z, nx: e.nx, nz: e.nz };
+  });
+  assert.ok(seen);
+  assert.ok(Math.abs(seen.nx + Math.SQRT1_2) < 0.02 && Math.abs(seen.nz - Math.SQRT1_2) < 0.02, `法线 ${seen.nx},${seen.nz}`);
+  // 法向分量反向并按恢复系数缩放，切向分量不变（碰撞前同一步里已经扣掉了一点摩擦）
+  const vnIn = 9 * seen.nx;
+  const vnOut = seen.vx * seen.nx + seen.vz * seen.nz;
+  assert.ok(Math.abs(vnOut + TUNING.wallRestitution * vnIn) < 0.35, `vn ${vnIn} -> ${vnOut}`);
+  const tx = -seen.nz;
+  const tz = seen.nx;
+  const vtIn = 9 * tx;
+  const vtOut = seen.vx * tx + seen.vz * tz;
+  assert.ok(Math.abs(vtOut - vtIn) < 0.35, `vt ${vtIn} -> ${vtOut}`);
+  assert.ok(seen.vz > 7, `应当沿斜面弹开，vz ${seen.vz}`);
+});
+
+test('慢速贴墙不反弹，只沿墙滑行', () => {
+  // 起点刚好贴着墙面，法向速度 2 < 阈值 3
+  const b = ballAt(0, BALL_RADIUS, -9.5, 3, 0, -2);
+  const events = run(b, WALL, 1, () => ({ x: 0.3, z: -0.954, jumpHeld: false, jumpPressed: false }));
+  assert.equal(events.filter((e) => e.type === 'bounce').length, 0);
+  assert.ok(b.pos.z > -9.5 - 1e-6, `z ${b.pos.z}`);
+  assert.ok(b.pos.x > 2, `应当沿墙滑动，x=${b.pos.x}`);
+});
+
+test('不跳会被墙挡住，起跳可以越过', () => {
+  const blocked = ballAt(0, BALL_RADIUS, -4);
+  run(blocked, WALL, 2, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
+  assert.ok(blocked.pos.z > -10, `blocked z ${blocked.pos.z}`);
+
+  const over = ballAt(0, BALL_RADIUS, -4);
+  let pressed = false;
+  run(over, WALL, 1, () => {
+    // 跑到墙前再起跳（按位置触发，速度调大后不能按时间触发）
+    const go = over.pos.z < -4.4;
+    const input = { x: 0, z: -1, jumpHeld: go, jumpPressed: go && !pressed };
+    if (go) pressed = true;
+    return input;
+  });
+  assert.ok(over.pos.z < -12, `over z ${over.pos.z}`);
+});
+
+test('可以落在长方体顶面上并站稳', () => {
+  const b = ballAt(0, 6, -10);
+  run(b, WALL, 2);
+  assert.ok(Math.abs(b.pos.y - (1.2 + BALL_RADIUS)) < 1e-3, `y ${b.pos.y}`);
+  assert.equal(b.grounded, true);
+  assert.ok(Math.abs(b.pos.z + 10) < 0.3);
+});
+
+test('高速下落会按恢复系数小幅回弹，最终停住', () => {
+  const b = ballAt(0, 8, 0);
+  let lands = 0;
+  let top = 0;
+  const events = run(b, EMPTY, 3, () => IDLE, (ball, evs) => {
+    if (evs.some((e) => e.type === 'land')) lands++;
+    if (lands === 1) top = Math.max(top, ball.pos.y - BALL_RADIUS); // 第一次落地后的回弹高度
+  });
+  const landEvents = events.filter((e) => e.type === 'land');
+  assert.ok(landEvents.length >= 1 && landEvents.length <= 3, `lands ${landEvents.length}`);
+  assert.ok(landEvents[0].speed > 15);
+  // 回弹高度 ≈ (e·v)² / 2g
+  const expect = (TUNING.floorRestitution * landEvents[0].speed) ** 2 / (2 * TUNING.gravity);
+  assert.ok(top > 0.5 * expect && top <= expect + 1e-6, `rebound ${top} vs ${expect}`);
+  assert.equal(b.grounded, true);
+  assert.ok(Math.abs(b.pos.y - BALL_RADIUS) < 1e-6);
+});
+
+test('撞到场地边界会弹回场内', () => {
+  const b = ballAt(0, BALL_RADIUS, TUNING.boundRadius - 4);
+  let maxR = 0;
+  let inward = false;
+  const events = run(b, EMPTY, 2, () => ({ x: 0, z: 1, jumpHeld: false, jumpPressed: false }), (ball) => {
+    maxR = Math.max(maxR, Math.hypot(ball.pos.x, ball.pos.z));
+    if (ball.vel.z < -1) inward = true;
+  });
+  assert.ok(maxR <= TUNING.boundRadius + 1e-6, `maxR ${maxR}`);
+  assert.ok(events.filter((e) => e.type === 'bounce').length >= 1);
+  assert.ok(inward, '反弹后应当朝场内运动');
+});
+
+test('贴着地面高速撞墙不会穿墙', () => {
+  const b = ballAt(0, BALL_RADIUS, 0, 0, 0, -30);
+  run(b, WALL, 1);
+  assert.ok(b.pos.z >= -9.5 - 1e-6, `z ${b.pos.z}`);
+});
+
+test('Vector3 未被污染', () => {
+  const b = createBall();
+  run(b, PILLAR, 0.5, () => ({ x: 1, z: 0, jumpHeld: true, jumpPressed: true }));
+  assert.ok(b.pos instanceof Vector3);
+});
