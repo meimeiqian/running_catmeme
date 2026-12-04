@@ -2,6 +2,8 @@
 
 一个纯白背景的 3D 小网页：把参考图里的猫 meme 变成一颗圆滚滚的球形猫，WASD 移动、鼠标转视角、空格跳跃。
 
+在线试玩：<https://meimeiqian.github.io/running_catmeme/>
+
 ## 操作
 
 | 按键 | 作用 |
