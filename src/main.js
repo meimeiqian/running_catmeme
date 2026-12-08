@@ -1,10 +1,11 @@
-// 猫 meme 球：白底 3D 小场景。
-// WASD 移动（相对当前视角）、鼠标转视角、空格跳跃、黄色拖尾、长方体障碍反弹。
+// 猫 meme 球：3D 小场景。
+// WASD 移动（相对当前视角）、鼠标转视角、空格跳跃、黄色拖尾、障碍反弹。
+// 场景（圣诞房间、白色原野）可以在右上角切换，或者按数字键。
 import * as THREE from 'three';
-import { BALL_RADIUS, TUNING, createBall, createWorld, stepBall } from './physics.js';
+import { BALL_RADIUS, createBall, stepBall, castCameraRay, obstacleDistance } from './physics.js';
 import { Cat, bakeBodyTexture, loadCatFace } from './cat.js';
 import { Trail, Sparks, makeGlowTexture } from './trail.js';
-import { BOXES } from './level.js';
+import { SCENES, DEFAULT_SCENE } from './scene/index.js';
 import catFaceUrl from '../assets/cat-face.png';
 
 const STEP = 1 / 240;
@@ -25,6 +26,8 @@ const canvas = document.getElementById('stage');
 const speedEl = document.getElementById('speed');
 const lockTip = document.getElementById('lock-tip');
 const failEl = document.getElementById('fail');
+const sceneList = document.getElementById('scene-list');
+const rerollBtn = document.getElementById('reroll');
 
 let renderer;
 try {
@@ -37,61 +40,38 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 
-// —— 场景：纯白背景，远处用白雾收边 ——
+// —— 动态分辨率：帧率跟不上时自动调低渲染像素比（只降不升，避免来回跳）——
+const MAX_RATIO = renderer.getPixelRatio();
+let warmup = 90; // 开头几帧在编译着色器，不算
+let slow = 0;
+function tuneQuality(dt) {
+  if (warmup > 0) {
+    warmup--;
+    return;
+  }
+  if (dt <= 0 || dt > 0.25) return; // 切到后台再回来的那一帧不算
+  slow = dt > 1 / 45 ? slow + 1 : Math.max(0, slow - 2);
+  const ratio = renderer.getPixelRatio();
+  if (slow > 45 && ratio > 0.75) {
+    renderer.setPixelRatio(Math.max(0.75, ratio * 0.8));
+    resize();
+    slow = 0;
+  }
+}
+
+// —— 场景：具体内容由 scene/ 下的场景模块提供，这里只管切换 ——
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xffffff);
-scene.fog = new THREE.Fog(0xffffff, 46, 130);
 
 const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 400);
-const view = { yaw: 0, pitch: 0.3, dist: 11, distTarget: 11 };
+const view = { yaw: 0, pitch: 0.3, dist: 11, distTarget: 11, clip: Infinity, lift: 0 };
 const camTarget = new THREE.Vector3(0, BALL_RADIUS, 0);
 
-scene.add(new THREE.HemisphereLight(0xffffff, 0xe6dfd5, 2.0));
-const sun = new THREE.DirectionalLight(0xffffff, 1.25);
-sun.position.set(-12, 26, 14);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -44;
-sun.shadow.camera.right = 44;
-sun.shadow.camera.top = 44;
-sun.shadow.camera.bottom = -44;
-sun.shadow.camera.near = 1;
-sun.shadow.camera.far = 90;
-sun.shadow.bias = -0.0004;
-sun.shadow.normalBias = 0.03;
-scene.add(sun);
+// 随机种子：网址里带 ?seed=数字 时固定布局，否则每次打开都随机
+const seedParam = Number.parseInt(new URLSearchParams(window.location.search).get('seed') ?? '', 10);
+let seed = Number.isFinite(seedParam) ? seedParam : Math.floor(Math.random() * 0x7fffffff);
 
-// 地面：本身透明，只接收阴影；再叠一层很淡的网格，方便看出移动
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600), new THREE.ShadowMaterial({ opacity: 0.13 }));
-ground.rotation.x = -Math.PI / 2;
-ground.receiveShadow = true;
-scene.add(ground);
-
-const grid = new THREE.GridHelper(400, 200, 0xe2e5e9, 0xeceef1);
-grid.position.y = 0.01;
-scene.add(grid);
-
-const ring = new THREE.Mesh(
-  new THREE.RingGeometry(TUNING.boundRadius - 0.05, TUNING.boundRadius + 0.05, 180),
-  new THREE.MeshBasicMaterial({ color: 0xd3d8df }),
-);
-ring.rotation.x = -Math.PI / 2;
-ring.position.y = 0.02;
-scene.add(ring);
-
-// —— 不规则长方体障碍 ——
-const boxMats = [0xe9ecf0, 0xe1e5ea, 0xedf0f3].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, metalness: 0 }));
-const edgeMat = new THREE.LineBasicMaterial({ color: 0xa9b2be });
-BOXES.forEach((b, i) => {
-  const geo = new THREE.BoxGeometry(b.w, b.h, b.d);
-  const mesh = new THREE.Mesh(geo, boxMats[i % boxMats.length]);
-  mesh.position.set(b.x, b.h / 2, b.z);
-  mesh.rotation.y = b.yaw;
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat));
-  scene.add(mesh);
-});
+const instances = new Map(); // 场景实例缓存：切回来时不用重建
+let current = null;
 
 // —— 拖尾与光效 ——
 const trail = new Trail(scene, { max: 128 }); // 速度更快后采样点更多，缓冲区相应加大
@@ -103,12 +83,85 @@ const glowLight = new THREE.PointLight(0xffd21a, 0, 11, 1.8);
 scene.add(glowLight);
 
 // —— 物理状态 ——
-const world = createWorld(BOXES);
 const ball = createBall();
 const input = { x: 0, z: 0, jumpHeld: false, jumpPressed: false };
 const events = [];
 let facing = 0; // 猫的朝向（0 = 面向 +Z，也就是初始相机方向）
 let cat = null;
+
+// —— 场景切换 ——
+const sceneButtons = SCENES.map((def, i) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = def.name;
+  b.title = `按 ${i + 1} 切换`;
+  b.dataset.scene = def.id;
+  b.addEventListener('click', () => {
+    setScene(def.id);
+    b.blur(); // 不留焦点：否则之后按空格跳跃会再次触发这个按钮
+  });
+  sceneList.appendChild(b);
+  return b;
+});
+rerollBtn.addEventListener('click', () => {
+  reroll();
+  rerollBtn.blur();
+});
+
+/** 把猫放回出生点，视角也回到初始位置。 */
+function resetBall() {
+  ball.pos.set(0, BALL_RADIUS, 0);
+  ball.vel.set(0, 0, 0);
+  ball.grounded = true;
+  ball.jumping = false;
+  ball.bounceLock = 0;
+  ball.jumpBuffer = 0;
+  input.jumpPressed = false;
+  facing = 0;
+  if (cat) cat.reset();
+  view.yaw = 0;
+  view.pitch = 0.3;
+  view.dist = view.distTarget = 11;
+  view.clip = Infinity;
+  view.lift = 0;
+  camTarget.copy(ball.pos);
+  trail.samples.length = 0;
+  glow = 0;
+  sparkAcc = 0;
+  events.length = 0;
+}
+
+/** 切换到某个场景（id 不存在时用第一个）。场景实例只创建一次，之后复用。 */
+function setScene(id) {
+  const def = SCENES.find((s) => s.id === id) || SCENES[0];
+  let inst = instances.get(def.id);
+  if (!inst) {
+    inst = def.create({ aniso: renderer.capabilities.getMaxAnisotropy(), seed });
+    instances.set(def.id, inst);
+  }
+  if (current && current !== inst) scene.remove(current.group);
+  current = inst;
+  scene.add(inst.group);
+  scene.background = inst.background;
+  scene.fog = inst.fog || null;
+  resetBall();
+  for (const b of sceneButtons) b.classList.toggle('on', b.dataset.scene === inst.id);
+  rerollBtn.hidden = typeof inst.reseed !== 'function';
+  // 记在网址的 # 后面，刷新后还在这个场景
+  try {
+    window.history.replaceState(null, '', `#${inst.id}`);
+  } catch {
+    /* 个别环境下不允许改地址栏，忽略 */
+  }
+}
+
+/** 换一批随机障碍（只有支持 reseed 的场景才有这个按钮）。 */
+function reroll() {
+  if (!current || typeof current.reseed !== 'function') return;
+  seed = Math.floor(Math.random() * 0x7fffffff);
+  current.reseed(seed);
+  resetBall();
+}
 
 // —— 键盘 ——
 const keys = new Set();
@@ -117,6 +170,11 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   keys.add(e.code);
   if (e.code === 'Space') input.jumpPressed = true;
+  if (/^Digit[1-9]$/.test(e.code)) {
+    const def = SCENES[Number(e.code.slice(5)) - 1];
+    if (def) setScene(def.id);
+  }
+  if (e.code === 'KeyR') reroll();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
@@ -222,6 +280,82 @@ function handleEvents() {
 let sparkAcc = 0;
 let glow = 0;
 
+const _dir = new THREE.Vector3();
+const _aim = { x: 0, y: 0, z: 1, want: 0, blocked: false };
+const LIFT_STEP = 0.24; // 被挡住时每次把视角抬高这么多
+
+/**
+ * 按给定的俯仰角算镜头：方向（单位向量）和能退到的最远距离。
+ * 场景带 camera 约束时（圣诞房间）：镜头不出墙、不穿吊顶——被墙挤短的水平距离用高度补回来；
+ * 猫和镜头之间有障碍物时把镜头拉近，并标记 blocked。
+ */
+function aim(pitch) {
+  const cp = Math.cos(pitch);
+  const hx = Math.sin(view.yaw);
+  const hz = Math.cos(view.yaw);
+  _aim.x = hx * cp;
+  _aim.y = Math.sin(pitch);
+  _aim.z = hz * cp;
+  _aim.want = view.dist;
+  _aim.blocked = false;
+  const c = current.camera;
+  if (!c) return _aim;
+  const lim = c.half - c.margin;
+  let flat = view.dist * cp; // 想要的水平距离
+  if (hx > 1e-6) flat = Math.min(flat, (lim - camTarget.x) / hx);
+  else if (hx < -1e-6) flat = Math.min(flat, (-lim - camTarget.x) / hx);
+  if (hz > 1e-6) flat = Math.min(flat, (lim - camTarget.z) / hz);
+  else if (hz < -1e-6) flat = Math.min(flat, (-lim - camTarget.z) / hz);
+  flat = Math.max(0, flat);
+  let up = Math.sqrt(Math.max(0, view.dist * view.dist - flat * flat));
+  up = Math.min(up, Math.max(0, c.height - c.margin - camTarget.y));
+  const len = Math.hypot(flat, up);
+  if (len > 1e-6) {
+    _aim.x = (hx * flat) / len;
+    _aim.y = up / len;
+    _aim.z = (hz * flat) / len;
+  }
+  let want = len;
+  const reach = want + 0.5;
+  const hit = castCameraRay(current.world, camTarget.x, camTarget.y, camTarget.z, _aim.x, _aim.y, _aim.z, reach);
+  if (hit < reach) {
+    want = Math.max(c.minDist, hit - 0.5);
+    _aim.blocked = true;
+  }
+  // 镜头自己也别贴到障碍物上（树叶比碰撞体略宽）
+  let d = want;
+  while (d > c.minDist && obstacleDistance(current.world, camTarget.x + _aim.x * d, camTarget.y + _aim.y * d, camTarget.z + _aim.z * d) < c.clear) d -= 0.4;
+  _aim.want = Math.max(c.minDist, d);
+  return _aim;
+}
+
+/**
+ * 相机绕着猫转。圣诞房间里，猫和镜头之间有障碍物时，
+ * 先试着把视角抬高、从上面看过去；实在不行才把镜头拉近。
+ */
+function placeCamera(dt) {
+  let lift = 0;
+  if (aim(view.pitch).blocked) {
+    for (let k = 1; k <= 4; k++) {
+      if (!aim(Math.min(1.4, view.pitch + LIFT_STEP * k)).blocked) {
+        lift = LIFT_STEP * k;
+        break;
+      }
+    }
+  }
+  view.lift += (lift - view.lift) * (1 - Math.exp(-dt * 7));
+  if (Math.abs(lift - view.lift) < 0.002) view.lift = lift;
+  const a = aim(Math.min(1.4, view.pitch + view.lift));
+  _dir.set(a.x, a.y, a.z);
+  const want = a.want;
+  // 被挡住时立刻拉近，放开时慢慢退回去
+  if (!Number.isFinite(view.clip)) view.clip = want;
+  view.clip += (want - view.clip) * (1 - Math.exp(-dt * (want < view.clip ? 24 : 3)));
+  const d = Math.min(want, view.clip);
+  camera.position.set(camTarget.x + _dir.x * d, camTarget.y + _dir.y * d, camTarget.z + _dir.z * d);
+  camera.lookAt(camTarget);
+}
+
 function updateVisuals(dt, time) {
   const speedH = Math.hypot(ball.vel.x, ball.vel.z);
   const speed = ball.vel.length();
@@ -264,14 +398,9 @@ function updateVisuals(dt, time) {
   camTarget.z += (ball.pos.z - camTarget.z) * kxz;
   camTarget.y += (ball.pos.y - camTarget.y) * (1 - Math.exp(-dt * 5));
   view.dist += (view.distTarget - view.dist) * (1 - Math.exp(-dt * 12));
-  const cp = Math.cos(view.pitch);
-  camera.position.set(
-    camTarget.x + Math.sin(view.yaw) * cp * view.dist,
-    camTarget.y + Math.sin(view.pitch) * view.dist,
-    camTarget.z + Math.cos(view.yaw) * cp * view.dist,
-  );
-  camera.lookAt(camTarget);
+  placeCamera(dt);
 
+  current.update(dt, time);
   speedEl.textContent = speed.toFixed(1);
 }
 
@@ -285,7 +414,7 @@ function advance(dt) {
   readInput();
   acc += dt;
   while (acc >= STEP) {
-    stepBall(ball, input, STEP, world, events);
+    stepBall(ball, input, STEP, current.world, events);
     input.jumpPressed = false;
     acc -= STEP;
   }
@@ -299,6 +428,7 @@ function frame(now) {
   const dt = clamp((now - last) / 1000, 0, 0.1);
   last = now;
   if (debug.paused) return;
+  tuneQuality(dt);
   advance(dt);
   renderer.render(scene, camera);
 }
@@ -309,33 +439,47 @@ async function init() {
   bodyTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   cat = new Cat(bodyTex);
   scene.add(cat.root);
+  setScene(window.location.hash.slice(1) || DEFAULT_SCENE);
   // 调试 / 自动化测试用：paused 时由 tick(dt, n) 逐帧推进，不依赖浏览器的动画帧率
   debug.tick = (dt, n = 1) => {
     for (let i = 0; i < n; i++) advance(dt);
     renderer.render(scene, camera);
   };
   debug.reset = () => {
-    ball.pos.set(0, BALL_RADIUS, 0);
-    ball.vel.set(0, 0, 0);
-    ball.grounded = true;
-    ball.jumping = false;
-    ball.bounceLock = 0;
-    ball.jumpBuffer = 0;
-    input.jumpPressed = false;
-    facing = 0;
-    cat.reset();
-    view.yaw = 0;
-    view.pitch = 0.3;
-    view.dist = view.distTarget = 11;
-    camTarget.copy(ball.pos);
-    trail.samples.length = 0;
-    glow = 0;
-    sparkAcc = 0;
-    events.length = 0;
+    resetBall();
     debug.log.length = 0;
     debug.tick(0, 1);
   };
-  window.__game = { ball, world, view, keys, input, debug, get cat() { return cat; }, get facing() { return facing; } };
+  window.__game = {
+    ball,
+    view,
+    keys,
+    input,
+    debug,
+    setScene,
+    reroll,
+    get world() {
+      return current.world;
+    },
+    get scene() {
+      return current;
+    },
+    get seed() {
+      return seed;
+    },
+    get stats() {
+      return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, ratio: renderer.getPixelRatio() };
+    },
+    get renderer() {
+      return renderer;
+    },
+    get cat() {
+      return cat;
+    },
+    get facing() {
+      return facing;
+    },
+  };
   last = performance.now();
   requestAnimationFrame(frame);
 }

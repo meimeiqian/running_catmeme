@@ -22,6 +22,14 @@
   #top { top: 16px; left: 18px; display: flex; gap: 8px; align-items: center; }
   #top .name { color: #4a5361; font-weight: 600; }
   #speed { color: #3d4654; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #scenes { top: 16px; right: 18px; display: flex; gap: 8px; align-items: center; pointer-events: auto; }
+  #scenes button { font: inherit; color: #7b8492; cursor: pointer; border: 0; background: none; border-radius: 999px; }
+  #scenes button:hover { color: #4a5361; }
+  #scene-list { display: inline-flex; gap: 2px; padding: 3px; }
+  #scene-list button { padding: 4px 11px; }
+  #scene-list button.on { background: #4a5361; color: #fff; }
+  #scenes #reroll { padding: 6px 12px; border: 1px solid #e7eaee; background: rgba(255, 255, 255, .88); box-shadow: 0 1px 4px rgba(20, 30, 50, .05); }
+  #scenes #reroll[hidden] { display: none; }
   #hint { left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; }
   #hint span { display: inline-flex; align-items: center; gap: 4px; }
   kbd {
@@ -47,11 +55,17 @@
 
 <div id="lock-tip" class="hud pill">点击画面，用鼠标控制视角（Esc 释放）</div>
 
+<div id="scenes" class="hud">
+  <button id="reroll" type="button" title="换一批随机障碍（R）">换一批</button>
+  <div id="scene-list" class="pill" role="group" aria-label="场景"></div>
+</div>
+
 <div id="hint" class="hud pill">
   <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动</span>
   <span>鼠标 视角</span>
   <span><kbd>空格</kbd> 跳跃（按住跳得更高）</span>
   <span>滚轮 缩放</span>
+  <span><kbd>1</kbd><kbd>2</kbd> 切换场景</span>
 </div>
 
 <div id="fail" hidden></div>

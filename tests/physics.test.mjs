@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Vector3 } from 'three';
-import { BALL_RADIUS, TUNING, createBall, createWorld, stepBall } from '../src/physics.js';
+import { BALL_RADIUS, TUNING, createBall, createWorld, stepBall, castCameraRay } from '../src/physics.js';
 
 const DT = 1 / 240;
 const IDLE = { x: 0, z: 0, jumpHeld: false, jumpPressed: false };
@@ -226,4 +226,117 @@ test('Vector3 未被污染', () => {
   const b = createBall();
   run(b, PILLAR, 0.5, () => ({ x: 1, z: 0, jumpHeld: true, jumpPressed: true }));
   assert.ok(b.pos instanceof Vector3);
+});
+
+// —— 圆柱障碍（圣诞树）与方形房间 ——
+
+// 一个半径 2、高 3 的竖直圆柱，位于原点
+const TREE = createWorld([{ type: 'cyl', x: 0, z: 0, r: 2, y0: 0, y1: 3 }]);
+// 方形房间：四面墙都在 ±roomHalf
+const ROOM = createWorld([], { type: 'square', size: TUNING.roomHalf });
+
+test('正撞圆柱：反弹速度与撞击速度成正比', () => {
+  const b = ballAt(0, BALL_RADIUS, -2.9, 0, 0, 10);
+  let seen = null;
+  run(b, TREE, 0.2, () => IDLE, (ball, evs) => {
+    const e = evs.find((x) => x.type === 'bounce');
+    if (e && !seen) seen = { speed: e.speed, vz: ball.vel.z, nz: e.nz };
+  });
+  assert.ok(seen);
+  assert.ok(Math.abs(seen.nz + 1) < 1e-6, `法线 nz ${seen.nz}`);
+  // 从 −Z 一侧撞上去，弹回来时速度朝 −Z
+  assert.ok(Math.abs(seen.vz + seen.speed * TUNING.wallRestitution) < 1e-9, `vz ${seen.vz}`);
+  assert.ok(seen.vz < 0);
+});
+
+test('斜撞圆柱：反弹方向沿接触点的径向', () => {
+  // 球沿 +X 加速，从 z = 1.5 处擦向圆柱
+  const b = ballAt(-6, BALL_RADIUS, 1.5);
+  let seen = null;
+  run(b, TREE, 1, () => ({ x: 1, z: 0, jumpHeld: false, jumpPressed: false }), (ball, evs) => {
+    const e = evs.find((x) => x.type === 'bounce');
+    if (e && !seen) seen = { nx: e.nx, nz: e.nz, x: e.x, z: e.z };
+  });
+  assert.ok(seen);
+  // 接触点应当落在圆柱面上
+  assert.ok(Math.abs(Math.hypot(seen.x, seen.z) - 2) < 1e-6, `接触点 ${seen.x}, ${seen.z}`);
+  assert.ok(seen.nx < -0.5, `应当被弹向 −X 方向，nx ${seen.nx}`);
+  assert.ok(seen.nz > 0, `z = 1.5 一侧的法线朝 +Z，nz ${seen.nz}`);
+});
+
+test('可以落在圆柱顶面上并站稳', () => {
+  const b = ballAt(0.5, 6, 0.3);
+  run(b, TREE, 2);
+  assert.ok(Math.abs(b.pos.y - (3 + BALL_RADIUS)) < 1e-3, `y ${b.pos.y}`);
+  assert.equal(b.grounded, true);
+});
+
+test('高速撞圆柱不会穿过去', () => {
+  const b = ballAt(0, BALL_RADIUS, -10, 0, 0, 30);
+  run(b, TREE, 1);
+  assert.ok(b.pos.z < 0, `z ${b.pos.z}`);
+});
+
+test('球心陷进落地的圆柱里时，会被横向推出来，而不是压到地面以下', () => {
+  const b = ballAt(0.5, BALL_RADIUS, 0.2);
+  let minY = Infinity;
+  run(b, TREE, 0.1, () => IDLE, (ball) => {
+    minY = Math.min(minY, ball.pos.y);
+  });
+  assert.ok(minY >= BALL_RADIUS - 1e-6, `minY ${minY}`);
+  assert.ok(Math.hypot(b.pos.x, b.pos.z) >= 2 + BALL_RADIUS - 1e-6, `d ${Math.hypot(b.pos.x, b.pos.z)}`);
+});
+
+test('悬空的圆柱（树叶层）可以从下方顶到：把球往下压', () => {
+  // 圆柱底面在 y = 2.5，球从正下方往上顶
+  const canopy = createWorld([{ type: 'cyl', x: 0, z: 0, r: 2, y0: 2.5, y1: 4 }]);
+  const b = ballAt(0, 2.2, 0, 0, 6, 0);
+  let maxY = 0;
+  run(b, canopy, 0.5, () => IDLE, (ball) => {
+    maxY = Math.max(maxY, ball.pos.y);
+  });
+  assert.ok(maxY <= 2.5 - BALL_RADIUS + 1e-6, `maxY ${maxY}`);
+});
+
+test('方形房间：四面墙都出不去，撞墙会反弹', () => {
+  for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const b = createBall();
+    let maxAbs = 0;
+    let bounced = false;
+    run(b, ROOM, 2.5, () => ({ x, z, jumpHeld: false, jumpPressed: false }), (ball, evs) => {
+      maxAbs = Math.max(maxAbs, Math.abs(ball.pos.x), Math.abs(ball.pos.z));
+      if (evs.some((e) => e.type === 'bounce')) bounced = true;
+    });
+    assert.ok(maxAbs <= TUNING.roomHalf + 1e-6, `方向 ${x},${z} 最远 ${maxAbs}`);
+    assert.ok(bounced, `方向 ${x},${z} 应当撞墙反弹`);
+  }
+});
+
+test('方形房间：贴着墙滑进角落不会卡住，也不会穿墙', () => {
+  // 从离墙角很近的地方慢慢顶过去：法向速度低于反弹阈值，只会贴墙滑行
+  const b = ballAt(32.95, BALL_RADIUS, 32.95);
+  const events = run(b, ROOM, 2, () => ({ x: 0.7071, z: 0.7071, jumpHeld: false, jumpPressed: false }));
+  const lim = TUNING.roomHalf - BALL_RADIUS;
+  assert.ok(Math.abs(b.pos.x - lim) < 1e-6, `x ${b.pos.x}`);
+  assert.ok(Math.abs(b.pos.z - lim) < 1e-6, `z ${b.pos.z}`);
+  assert.ok(Math.abs(b.pos.y - BALL_RADIUS) < 1e-6, `y ${b.pos.y}`);
+  assert.equal(events.filter((e) => e.type === 'bounce').length, 0);
+});
+
+test('相机射线：算出到长方体和圆柱的距离，没挡住时返回上限', () => {
+  const world = createWorld([
+    { type: 'box', x: 0, z: -10, w: 20, h: 1.2, d: 1, yaw: 0 },
+    { type: 'cyl', x: 6, z: 0, r: 2, y0: 0, y1: 3 },
+  ]);
+  // 朝 −Z 射向长墙：墙面在 z = −9.5
+  assert.ok(Math.abs(castCameraRay(world, 0, 1, 0, 0, 0, -1, 20) - 9.5) < 1e-9);
+  // 朝 +X 射向圆柱：侧面在 x = 4
+  assert.ok(Math.abs(castCameraRay(world, 0, 1, 0, 1, 0, 0, 20) - 4) < 1e-9);
+  // 朝 +Z：没有东西挡住
+  assert.equal(castCameraRay(world, 0, 1, 0, 0, 0, 1, 20), 20);
+  // 从圆柱内部往上：穿过顶面
+  assert.ok(Math.abs(castCameraRay(world, 6, 1, 0, 0, 1, 0, 20) - 2) < 1e-9);
+  // 从圆柱上方斜着往下：先碰到顶面
+  const d = Math.hypot(1, 1);
+  assert.ok(Math.abs(castCameraRay(world, 5, 5, 0, 1 / d, -1 / d, 0, 20) - 2 * d) < 1e-9);
 });
