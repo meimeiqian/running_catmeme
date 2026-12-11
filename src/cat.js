@@ -5,7 +5,7 @@
 import * as THREE from 'three';
 import { BALL_RADIUS } from './physics.js';
 
-const SRC_SCALE = 2;
+export const SRC_SCALE = 2; // 参考图先放大这么多倍再采样（表情覆盖层也用这个倍数）
 const BODY_LIFT = 0.1; // 身体中心比碰撞球心高一点，让脚露在球体下面
 
 // —— 走 / 滚 ——
@@ -15,6 +15,13 @@ const RECOVER_TIME = 0.24; // 从滚动的姿态转回直立所用的秒数
 const LEAN = 0.1; // 走的时候身体前倾的最大角度（弧度）
 const TUCK_SCALE = 0.3; // 滚动时耳朵 / 四肢 / 尾巴缩到这么小（藏进身体里）
 const TUCK_PULL = 0.55; // 同时向球心收
+
+// —— 四肢的几何 ——
+const LEG = { x: 0.5, y: -0.58, z: 0.42, splay: 0.2, reach: 0.515 }; // 腿根位置（x、z 是绝对值）、外八角度、腿根到脚底的距离
+// 站着时脚底踩着的位置（相对球心）：腿根 + 外八之后的脚尖。待机动作里脚要一直踩在这个点上
+const FOOT_X = LEG.x - LEG.reach * Math.sin(LEG.splay);
+const FOOT_Y = BALL_RADIUS + BODY_LIFT + LEG.y - LEG.reach * Math.cos(LEG.splay);
+const FOOT_Z = LEG.z;
 
 // —— 装扮的"软"：帽檐贴着脑袋不动，越往上越滞后，摆起来像布做的 ——
 const SWAY_K = 200; // 帽尖摆动的弹簧刚度（越大摆得越快）
@@ -228,6 +235,7 @@ const LOOKS = {
 };
 
 const DEFAULT_LOOK = 'classic';
+const ACT_KEYS = ['lean', 'squash', 'lift', 'earFlat', 'paws']; // 待机姿势里猫自己摆出来的量
 
 /** 网页里可以切换的角色（顺序即界面上的顺序）。 */
 export const CHARACTERS = [
@@ -333,6 +341,9 @@ export function bakeBodyTexture(img, id = DEFAULT_LOOK) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
+  // 预处理过的参考图和外观参数留给表情覆盖层（src/face.js）用
+  tex.userData.source = src;
+  tex.userData.look = look;
   return tex;
 }
 
@@ -351,6 +362,7 @@ function easeOutBack(t) {
 
 const _y = new THREE.Vector3(0, 1, 0);
 const _x = new THREE.Vector3(1, 0, 0);
+const _z = new THREE.Vector3(0, 0, 1);
 const _axis = new THREE.Vector3();
 const _dq = new THREE.Quaternion();
 const _lq = new THREE.Quaternion();
@@ -363,6 +375,8 @@ const _rotT = new THREE.Matrix4();
 const _shear = new THREE.Matrix4();
 const _c = new THREE.Vector3();
 const _v = new THREE.Vector3();
+const _down = new THREE.Vector3(0, -1, 0);
+const _qi = new THREE.Quaternion();
 
 /** 从 from 转到 to，t 可以大于 1（过冲）；three 自带的 slerp 会把 t 截断在 [0, 1]。 */
 function slerpTo(out, from, to, t) {
@@ -627,19 +641,27 @@ export class Cat {
         this.ears.push(g);
       }
     }
+    for (const g of this.ears) {
+      g.userData.baseQuat = g.quaternion.clone();
+      if (look.ears === 'cat') {
+        // 飞机耳：耳朵向外、向后压平（待机动作时用）
+        const side = g.userData.base.x < 0 ? -1 : 1;
+        g.userData.flatQuat = new THREE.Quaternion().setFromUnitVectors(_y, new THREE.Vector3(0.94 * side, 0.3, -0.12).normalize());
+      }
+    }
 
     // —— 四肢：短粗的胶囊，脚底刚好贴地 ——
     const limbGeo = new THREE.CapsuleGeometry(0.215, 0.26, 8, 18);
     this.limbs = [];
     for (const [x, z] of [[-1, 1], [1, 1], [-1, -1], [1, -1]]) {
       const pivot = new THREE.Group();
-      pivot.position.set(x * 0.5, -0.58, z * 0.42);
+      pivot.position.set(x * LEG.x, LEG.y, z * LEG.z);
       const leg = mesh(limbGeo, fur);
       leg.position.y = -0.17;
       addOutline(leg, 1.15, 1.05, 1.15);
       pivot.add(leg);
       this.model.add(pivot);
-      this.limbs.push({ pivot, x, z, baseSplay: -x * 0.2 });
+      this.limbs.push({ pivot, x, z, baseSplay: -x * LEG.splay });
     }
 
     // —— 尾巴：从后腰伸出一小段上翘的圆尾巴 ——
@@ -675,9 +697,102 @@ export class Cat {
     this.from = new THREE.Quaternion(); // 开始回正时的姿态
     this.tuck = 0; // 0 = 耳朵四肢展开，1 = 完全收进身体
     this.tuckV = 0;
+    // —— 待机动作：外部每帧用 setAct 写入姿势，这里负责摆出来；不玩动作时把姿势收回到 0 ——
+    this.act = null;
+    this.actCur = { lean: 0, squash: 0, lift: 0, earFlat: 0, paws: 0 };
+    this.earFall = null; // 正在掉落的耳朵（妙脆角跳起来摇头时）
+    this.earGrow = 1; // 耳朵恢复时的弹出：1 = 正常大小
+    this.earGrowV = 0;
+    this.groundY = 0; // 球正下方的地面高度（掉落的耳朵落在这一层）
+    this.baseX = 0; // 球心在地面上的位置（不含待机动作的偏移）
+    this.baseZ = 0;
     this.applyTuck();
     this.applyDeform();
     this.applyWear();
+  }
+
+  /** 待机动作的姿势：{ lean, squash, lift, earFlat, paws }（见 src/idle.js）；传 null 表示不玩动作了。 */
+  setAct(pose) {
+    this.act = pose || null;
+  }
+
+  /** 让两只耳朵脱离头部掉下去（妙脆角跳起来摇头时）：向外抛、往下掉，落地前缩小到消失。 */
+  dropEars() {
+    if (this.earFall || !this.ears.length) return;
+    this.model.updateWorldMatrix(true, false);
+    _tq.setFromAxisAngle(_y, this.facing);
+    const items = this.ears.map((g) => {
+      g.updateMatrix();
+      _mw.multiplyMatrices(this.model.matrixWorld, g.matrix);
+      const pos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      const scl = new THREE.Vector3();
+      _mw.decompose(pos, quat, scl);
+      const side = g.userData.base.x < 0 ? -1 : 1;
+      return {
+        g,
+        pos,
+        quat,
+        scale: scl.x,
+        vel: new THREE.Vector3(side * 1.2, 1.0, 0.4).applyQuaternion(_tq), // 往外、稍微往上抛，然后掉下去
+        axis: new THREE.Vector3(side * 0.4, 0.2, 1).normalize(),
+        spin: 8 * side,
+      };
+    });
+    this.earFall = { t: 0, items };
+  }
+
+  /** 耳朵长回来（整套动作结束时）：弹一下。 */
+  restoreEars() {
+    if (!this.earFall) return;
+    this.earFall = null;
+    for (const g of this.ears) {
+      g.visible = true;
+      g.quaternion.copy(g.userData.baseQuat);
+    }
+    this.earGrow = 0.3;
+    this.earGrowV = 0;
+  }
+
+  /** 清掉待机动作的全部状态：姿势归零，耳朵回到头上。 */
+  clearAct() {
+    this.act = null;
+    for (const k of Object.keys(this.actCur)) this.actCur[k] = 0;
+    this.earFall = null;
+    this.earGrow = 1;
+    this.earGrowV = 0;
+    for (const g of this.ears) {
+      g.visible = true;
+      g.quaternion.copy(g.userData.baseQuat);
+      g.scale.setScalar(1);
+      g.position.copy(g.userData.base);
+    }
+  }
+
+  /** 掉落的耳朵：在世界坐标里做抛物运动和翻滚，再换算回头部坐标（耳朵始终挂在 model 下面）。 */
+  updateEarFall(dt) {
+    const f = this.earFall;
+    f.t += dt;
+    const ground = this.groundY + 0.1;
+    this.model.updateWorldMatrix(true, false);
+    _mw.copy(this.model.matrixWorld).invert();
+    for (const it of f.items) {
+      it.vel.y -= 9.5 * dt;
+      it.pos.addScaledVector(it.vel, dt);
+      if (it.pos.y < ground) {
+        it.pos.y = ground;
+        it.vel.y = Math.abs(it.vel.y) * 0.25;
+        it.vel.x *= 0.6;
+        it.vel.z *= 0.6;
+        it.spin *= 0.5;
+      }
+      _dq.setFromAxisAngle(it.axis, it.spin * dt);
+      it.quat.premultiply(_dq);
+      const k = 1 - smoothstep(0.15, 0.6, f.t); // 落地前缩小到消失
+      _v.setScalar(it.scale * Math.max(0.02, k));
+      _ml.compose(it.pos, it.quat, _v).premultiply(_mw).decompose(it.g.position, it.g.quaternion, it.g.scale);
+      it.g.visible = k > 0.02;
+    }
   }
 
   /** 穿上 / 脱下装扮（obj 为 null 就是脱下）。衣服挂在 this.wearSoft 上。 */
@@ -694,6 +809,7 @@ export class Cat {
   applyWear() {
     // 先按"直立 + 前倾"算出头顶在哪，再套上形变（落地压扁时帽子跟着降下去）
     _tq.setFromAxisAngle(_y, this.facing).multiply(_lq.setFromAxisAngle(_x, this.wearLean));
+    if (this.actCur.lean) _tq.multiply(_lq.setFromAxisAngle(_z, -this.actCur.lean)); // 待机动作：左右摇
     _v.set(0, (1 + this.model.position.y) * (1 + (TUCK_PULL - 1) * Math.max(0, this.tuck)), 0)
       .applyQuaternion(_tq)
       .applyMatrix4(this.deformWorld)
@@ -731,6 +847,7 @@ export class Cat {
     this.swayXV = 0;
     this.swayZV = 0;
     this.hasPrevV = false;
+    this.clearAct();
     this.applyTuck();
     this.applyDeform();
     this.applyWear();
@@ -764,6 +881,7 @@ export class Cat {
     this.hasPrevV = other.hasPrevV;
     this.pop = other.pop;
     this.popV = other.popV;
+    this.clearAct(); // 待机动作不跨角色：换角色时从头来
     this.root.quaternion.copy(this.q);
     this.applyTuck();
     this.applyDeform();
@@ -783,12 +901,12 @@ export class Cat {
     const pull = 1 + (TUCK_PULL - 1) * this.tuck;
     this.model.position.y = BODY_LIFT * (1 - this.tuck);
     for (const g of this.ears) {
-      g.scale.setScalar(sc);
+      g.scale.setScalar(sc * this.earGrow);
       g.position.copy(g.userData.base).multiplyScalar(pull);
     }
     for (const l of this.limbs) {
       l.pivot.scale.setScalar(sc);
-      l.pivot.position.set(l.x * 0.5 * pull, -0.58 * pull, l.z * 0.42 * pull);
+      l.pivot.position.set(l.x * LEG.x * pull, LEG.y * pull, l.z * LEG.z * pull);
     }
     this.tail.scale.setScalar(sc);
     this.tail.position.set(0, -0.3 * pull, -0.75 * pull);
@@ -852,6 +970,22 @@ export class Cat {
    *   roll 为真时（再按一次方向键）立刻开始滚，不看速度；不传就只按速度判断
    */
   update(dt, { vx, vz, grounded, time, roll }) {
+    // —— 待机动作：把外部写入的姿势抄进来；不玩动作时在约 0.15 秒内收回到 0 ——
+    const cur = this.actCur;
+    if (this.act) {
+      cur.lean = this.act.lean || 0;
+      cur.squash = this.act.squash || 0;
+      cur.lift = this.act.lift || 0;
+      cur.earFlat = this.act.earFlat || 0;
+      cur.paws = this.act.paws || 0;
+    } else {
+      const k = Math.exp(-dt * 16);
+      for (const key of ACT_KEYS) {
+        cur[key] *= k;
+        if (Math.abs(cur[key]) < 1e-5) cur[key] = 0; // 收到 0 为止，免得一直挂着一点点
+      }
+    }
+
     // —— 走 / 滚：水平速度超过 ROLL_START（或 roll 为真）整只猫像球一样滚，绕"上 × 速度方向"的轴转过 路程 / 半径 ——
     const speedH = Math.hypot(vx, vz);
     if (!this.rolling && (roll || speedH > ROLL_START)) {
@@ -871,6 +1005,8 @@ export class Cat {
       // 走：直立、面朝移动方向，身体略微前倾；从滚动转回来时用一小段时间转正（略微过冲，像不倒翁一样晃一下）
       const lean = LEAN * Math.min(1, speedH / ROLL_START) * (grounded ? 1 : 0.5);
       _tq.setFromAxisAngle(_y, this.facing).multiply(_lq.setFromAxisAngle(_x, lean));
+      // 待机动作：左右摇（绕猫自己的前后轴，正 = 往自己的左边倒）
+      if (cur.lean) _tq.multiply(_lq.setFromAxisAngle(_z, -cur.lean));
       if (this.recover < 1) {
         this.recover = Math.min(1, this.recover + dt / RECOVER_TIME);
         slerpTo(this.q, this.from, _tq, easeOutBack(this.recover));
@@ -881,22 +1017,51 @@ export class Cat {
     this.root.quaternion.copy(this.q);
 
     // 形变弹簧（细分步长保证稳定）
-    let left = dt;
-    while (left > 1e-6) {
-      const h = Math.min(left, 1 / 120);
-      this.sv += (-320 * this.s - 20 * this.sv) * h;
-      this.s += this.sv * h;
-      left -= h;
+    if (this.act) {
+      // 待机动作：压扁 / 拉长由动作直接给，沿身体自己的竖直方向、以身体底部为锚点
+      this.axis.set(0, 1, 0).applyQuaternion(this.q);
+      this.s = cur.squash;
+      this.sv = 0;
+    } else {
+      let left = dt;
+      while (left > 1e-6) {
+        const h = Math.min(left, 1 / 120);
+        this.sv += (-320 * this.s - 20 * this.sv) * h;
+        this.s += this.sv * h;
+        left -= h;
+      }
     }
     this.s = Math.min(0.45, Math.max(-0.35, this.s));
     this.applyDeform();
 
+    // 球心高度：让形变之后身体的最低点正好贴着地面（平时就是球心的高度；待机动作里身体歪着压扁 / 拉长时要跟着调整）
+    this.groundY = this.root.position.y - BALL_RADIUS;
+    this.baseX = this.root.position.x; // 球心在地面上的位置（不加待机动作的偏移）：脚要一直踩在这里
+    this.baseZ = this.root.position.z;
+    let low = -BALL_RADIUS; // 形变之后身体最低点相对球心的高度
+    if (!this.rolling) {
+      const e = this.deformWorld.elements;
+      low = this.deformShift.y - Math.hypot(e[1], e[5], e[9]); // 形变是 M·球 + t：最低点 = t.y − |Mᵀ·上|
+      const side = BALL_RADIUS * Math.sin(cur.lean); // 待机动作：左右摇时绕脚下的地面点倾斜（猫的左侧是 (cos facing, −sin facing)）
+      this.root.position.x += side * Math.cos(this.facing);
+      this.root.position.z -= side * Math.sin(this.facing);
+      this.root.position.y = this.groundY - low + cur.lift;
+    }
+
     // 换装时弹一下（约 0.1 秒，带一点过冲）
-    left = dt;
+    let left = dt;
     while (left > 1e-6) {
       const h = Math.min(left, 1 / 120);
       this.popV += (1400 * (1 - this.pop) - 40 * this.popV) * h;
       this.pop += this.popV * h;
+      left -= h;
+    }
+    // 耳朵恢复时也弹一下
+    left = dt;
+    while (left > 1e-6) {
+      const h = Math.min(left, 1 / 120);
+      this.earGrowV += (1400 * (1 - this.earGrow) - 40 * this.earGrowV) * h;
+      this.earGrow += this.earGrowV * h;
       left -= h;
     }
     // 装扮的软：猫一加速，帽尖就滞后；停下来时往前甩一下再晃回去
@@ -945,15 +1110,49 @@ export class Cat {
     this.tuck = Math.min(1, Math.max(-0.25, this.tuck));
     this.applyTuck();
 
-    // 跑动时四肢交替摆动；腾空时前后腿张开
+    // 待机动作：飞机耳（耳朵绕根部向外压平）；正在掉落的耳朵自己走抛物线
+    if (this.earFall) {
+      this.updateEarFall(dt);
+    } else {
+      for (const g of this.ears) {
+        if (g.userData.flatQuat) g.quaternion.copy(g.userData.baseQuat).slerp(g.userData.flatQuat, cur.earFlat);
+      }
+    }
+
+    // 跑动时四肢交替摆动；腾空时前后腿张开；待机动作里前爪往前撑地
     const run = Math.min(1, speedH / 6) * (1 - Math.max(0, this.tuck));
     if (speedH > 0.3) this.phase += dt * (6 + speedH * 2.0);
     this.air += ((grounded ? 0 : 1) - this.air) * (1 - Math.exp(-dt * 14));
+    // 待机动作：身体左右摇时，两只脚仍然踩在原来的位置上——腿从腿根伸向那个点，矮的一侧缩短、高的一侧伸长
+    const tilt = this.rolling ? 0 : cur.lean;
+    const bodyA = 1 - this.s; // 沿身体竖直方向的缩放
+    const bulge = 1 / Math.sqrt(Math.max(0.3, bodyA)); // 垂直于它的方向（和 applyDeform 里一致）
+    const wide = 1 + (bulge - 1) * Math.cos(tilt); // 身体左右方向
     for (let i = 0; i < this.limbs.length; i++) {
       const l = this.limbs[i];
-      const swing = Math.sin(this.phase + (i === 0 || i === 3 ? 0 : Math.PI)) * 0.8 * run * (1 - this.air);
-      l.pivot.rotation.x = swing + this.air * (l.z > 0 ? -0.55 : 0.55);
-      l.pivot.rotation.z = l.baseSplay * (1 + 0.7 * this.air);
+      if (tilt) {
+        // 腿根（相对球心，世界方向）
+        _v.set(l.pivot.position.x, l.pivot.position.y + this.model.position.y, l.pivot.position.z)
+          .applyMatrix4(this.deform.matrix)
+          .applyQuaternion(this.root.quaternion);
+        // 脚的目标：身体不歪时这只脚踩着的那一点（跟着球走，不跟着身体歪；腾空时跟着抬高）
+        _c.set(
+          this.baseX - this.root.position.x + l.x * FOOT_X,
+          this.groundY + FOOT_Y + cur.lift - this.root.position.y,
+          this.baseZ - this.root.position.z + l.z * FOOT_Z,
+        ).sub(_v);
+        // 换回猫自己的坐标，再把形变（沿身体轴线的缩放）除掉
+        _c.applyQuaternion(_qi.copy(this.root.quaternion).invert());
+        _c.set(_c.x / wide, _c.y / bodyA, _c.z / bulge);
+        const len = Math.min(0.75, Math.max(0.2, _c.length()));
+        l.pivot.quaternion.setFromUnitVectors(_down, _c.divideScalar(len));
+        l.pivot.scale.y = (l.pivot.scale.x * len) / LEG.reach;
+      } else {
+        const swing = Math.sin(this.phase + (i === 0 || i === 3 ? 0 : Math.PI)) * 0.8 * run * (1 - this.air);
+        l.pivot.rotation.x = swing + this.air * (l.z > 0 ? -0.55 : 0.55) + cur.paws * (l.z > 0 ? -0.3 : 0.12);
+        l.pivot.rotation.z = l.baseSplay * (1 + 0.7 * this.air + 0.5 * cur.paws);
+        l.pivot.scale.y = l.pivot.scale.x;
+      }
     }
 
     // 尾巴轻摆，跑起来摆得更快

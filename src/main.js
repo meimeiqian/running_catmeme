@@ -3,9 +3,12 @@
 // 场景（圣诞房间、白色原野）可以在右上角切换，或者按数字键。
 // 角色（原版、妙脆角）可以在左上角切换，或者按 C。
 // 装扮（圣诞帽等）点左上角的「装扮」按钮选；所有角色共用一套衣服，每个角色各自记自己穿的那件。
+// 猫静止满 10 秒会做一遍待机动作（对应参考视频里的动作和表情），再静止 10 秒又做；任何输入都会打断。
 import * as THREE from 'three';
 import { BALL_RADIUS, createBall, stepBall, castCameraRay, obstacleDistance } from './physics.js';
 import { Cat, CHARACTERS, bakeBodyTexture, loadImage } from './cat.js';
+import { IDLE_DELAY, ACTS } from './idle.js';
+import { createFace } from './face.js';
 import { OUTFIT_SERIES, findOutfit, buildOutfit } from './outfit.js';
 import { Trail, Sparks, makeGlowTexture } from './trail.js';
 import { SCENES, DEFAULT_SCENE } from './scene/index.js';
@@ -129,6 +132,59 @@ let facing = 0; // 猫的朝向（0 = 面向 +Z，也就是初始相机方向）
 const cats = new Map(); // 角色实例：加载时全部建好，切换时只切 visible
 let cat = null; // 当前角色
 
+// —— 待机动作：静止满 IDLE_DELAY 秒就做一遍对应参考视频里的动作和表情；任何输入或移动都会立刻打断 ——
+//    做完一遍之后重新计时，所以只要一直不动，就每隔 IDLE_DELAY 秒做一次。
+const TURN_TIME = 0.6; // 动作开头用这么久把脸转向镜头，之后朝向锁定（转视角不会带着猫转）
+const faces = new Map(); // 角色 id → 表情覆盖层（src/face.js）
+const idle = { stillFor: 0, t: -1, dropped: false };
+
+/** 停掉待机动作：姿势收回去、表情收起、耳朵长回来，并重新开始计时。 */
+function stopAct() {
+  idle.t = -1;
+  idle.dropped = false;
+  idle.stillFor = 0;
+  if (!cat) return;
+  cat.setAct(null);
+  cat.restoreEars();
+  const face = faces.get(cat.id);
+  if (face) face.clear();
+}
+
+/**
+ * 每帧推进待机动作。
+ * @param {number} dt
+ * @param {boolean} moving 猫正在动（按着方向键 / 跳 / 不落地 / 还在滑行）
+ */
+function updateIdle(dt, moving) {
+  if (moving) {
+    stopAct();
+    return;
+  }
+  if (idle.t < 0) {
+    idle.stillFor += dt;
+    if (idle.stillFor < IDLE_DELAY) return;
+    if (!ACTS[cat.id]) return;
+    idle.stillFor = 0;
+    idle.t = 0;
+    idle.dropped = false;
+  }
+  const act = ACTS[cat.id];
+  idle.t += dt;
+  if (idle.t >= act.duration) {
+    stopAct(); // 做完了：再静止 IDLE_DELAY 秒又会做
+    return;
+  }
+  const pose = act.pose(idle.t);
+  cat.setAct(pose);
+  const face = faces.get(cat.id);
+  if (face) face.set(pose);
+  if (pose.dropEars && !idle.dropped) {
+    idle.dropped = true;
+    cat.dropEars();
+  }
+  if (idle.t < TURN_TIME) facing = lerpAngle(facing, view.yaw, 1 - Math.exp(-dt * 10));
+}
+
 // —— 角色切换 ——
 const catButtons = CHARACTERS.map((def) => {
   const b = document.createElement('button');
@@ -149,6 +205,7 @@ function setCharacter(id) {
   const def = CHARACTERS.find((c) => c.id === id) || CHARACTERS[0];
   const next = cats.get(def.id);
   if (!next || next === cat) return;
+  stopAct(); // 换角色：待机动作不跨角色
   const prev = cat;
   if (prev) {
     prev.root.visible = false;
@@ -302,6 +359,7 @@ function resetBall() {
   walkKey = null;
   releasedFor = 0;
   facing = 0;
+  stopAct();
   if (cat) cat.reset();
   view.yaw = 0;
   view.pitch = 0.3;
@@ -565,6 +623,10 @@ function updateVisuals(dt, time) {
   const speedH = Math.hypot(ball.vel.x, ball.vel.z);
   const speed = ball.vel.length();
 
+  // 待机动作：按着方向键、在跳、还没落地、还在滑行都算"在动"
+  const moving = input.x !== 0 || input.z !== 0 || input.jumpHeld || input.jumpPressed || !ball.grounded || speedH > 0.5;
+  updateIdle(dt, moving);
+
   // 猫的朝向跟着速度方向平滑转动：走的时候面朝它，从滚动转回来时也朝向它
   if (speedH > 0.8) facing = lerpAngle(facing, Math.atan2(ball.vel.x, ball.vel.z), 1 - Math.exp(-dt * 14));
   cat.root.position.copy(ball.pos);
@@ -647,11 +709,11 @@ function frame(now) {
 }
 
 async function init() {
-  const faces = { classic: catFaceUrl, bugle: bugleFaceUrl };
+  const faceUrls = { classic: catFaceUrl, bugle: bugleFaceUrl };
   const images = {};
   await Promise.all([
     ...CHARACTERS.map(async (def) => {
-      images[def.id] = await loadImage(faces[def.id]);
+      images[def.id] = await loadImage(faceUrls[def.id]);
     }),
     ...Object.entries(outfitImages).map(async ([id, url]) => {
       const tex = new THREE.Texture(await loadImage(url));
@@ -664,6 +726,11 @@ async function init() {
     const bodyTex = bakeBodyTexture(images[def.id], def.id);
     bodyTex.anisotropy = aniso;
     const c = new Cat(bodyTex, def.id);
+    const face = createFace(def.id, bodyTex, aniso); // 待机动作的表情覆盖层，平时不显示
+    if (face) {
+      c.model.add(face.mesh);
+      faces.set(def.id, face);
+    }
     c.root.visible = false;
     c.wear.visible = false;
     scene.add(c.root, c.wear);
@@ -685,12 +752,17 @@ async function init() {
     debug.log.length = 0;
     debug.tick(0, 1);
   };
+  debug.startAct = () => {
+    idle.stillFor = IDLE_DELAY; // 下一帧就开始做动作（调试 / 截图用）
+  };
   window.__game = {
     ball,
     view,
     keys,
     input,
     debug,
+    idle,
+    faces,
     setScene,
     setCharacter,
     setOutfit,

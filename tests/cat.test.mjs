@@ -38,6 +38,17 @@ function deformWorld(cat, x, y, z) {
   return p.applyMatrix4(cat.deform.matrix).applyQuaternion(cat.root.quaternion);
 }
 
+/** 猫自己坐标里的一点（跟着猫一起歪），经过形变后到了哪里（相对球心，世界方向）。 */
+function deformLocal(cat, x, y, z) {
+  return new THREE.Vector3(x, y, z).applyMatrix4(cat.deform.matrix).applyQuaternion(cat.root.quaternion);
+}
+
+/** 形变之后身体最低点相对球心的高度。 */
+function lowest(cat) {
+  const m = cat.deformWorld.elements;
+  return cat.deformShift.y - Math.hypot(m[1], m[5], m[9]);
+}
+
 /** 脚的最低点离球心有多远（按四肢当前的摆动角度算，再算上身体抬高）。 */
 function footReach(cat, l) {
   const tip = new THREE.Vector3(0, -0.515 * l.pivot.scale.x, 0).applyQuaternion(l.pivot.quaternion).add(l.pivot.position);
@@ -419,3 +430,218 @@ test('setOutfit：穿上、脱下，换装时弹一下再回到正常大小', ()
   assert.equal(cat.outfit, null);
   assert.equal(hat.parent, null);
 });
+
+// —— 待机动作：姿势由 setAct 写入，猫负责摆出来；不玩动作时收回到 0 ——
+
+const still = { vx: 0, vz: 0, grounded: true, time: 0 };
+const closeQuat = (a, b, eps = 1e-9) => ['x', 'y', 'z', 'w'].every((k) => near(a[k], b[k], eps));
+
+/** 摆出某个待机姿势（球心先放回地面上的默认位置）。 */
+function act(cat, pose, seconds = DT) {
+  cat.root.position.set(0, BALL_RADIUS, 0);
+  cat.setAct(pose);
+  const n = Math.round(seconds / DT);
+  for (let i = 0; i < n; i++) cat.update(DT, { ...still, time: i * DT });
+}
+
+test('待机：左右摇时身体绕脚下的地面点倾斜，球的最低点始终贴着地面', () => {
+  const cat = makeCat();
+  const lean = 0.25;
+  act(cat, { lean, squash: 0, lift: 0 });
+  // 面朝 +Z 时猫的左边是 +X：正的角度往 +X 倒
+  const up = dirOf(cat, 0, 1, 0);
+  assert.ok(near(up.x, Math.sin(lean), 1e-9) && near(up.y, Math.cos(lean), 1e-9) && near(up.z, 0, 1e-9), `up ${up.x}, ${up.y}, ${up.z}`);
+  assert.ok(near(cat.root.position.x, BALL_RADIUS * Math.sin(lean), 1e-9), `球心往猫的左边挪：${cat.root.position.x}`);
+  assert.ok(near(cat.root.position.y + lowest(cat), 0, 1e-9), `最低点贴地：${cat.root.position.y + lowest(cat)}`);
+  // 身体底部（歪过去之前踩在地上的那一点）没有离开原地
+  const pole = cat.root.position.clone().addScaledVector(up, -BALL_RADIUS);
+  assert.ok(near(pole.x, 0, 1e-9), `身体底部还在原来的位置：${pole.x}`);
+  assert.ok(pole.y >= 0 && pole.y < 0.04, `身体底部离地不超过一点点：${pole.y}`);
+  // 换个朝向：面朝 +X 时猫的左边是 -Z
+  cat.setFacing(Math.PI / 2);
+  act(cat, { lean, squash: 0, lift: 0 });
+  const up2 = dirOf(cat, 0, 1, 0);
+  assert.ok(near(up2.x, 0, 1e-9) && near(up2.y, Math.cos(lean), 1e-9) && near(up2.z, -Math.sin(lean), 1e-9), `up ${up2.x}, ${up2.y}, ${up2.z}`);
+  assert.ok(near(cat.root.position.z, -BALL_RADIUS * Math.sin(lean), 1e-9), `球心往猫的左边挪：${cat.root.position.z}`);
+});
+
+test('待机：压扁 / 拉长沿身体自己的竖直方向，身体最低点始终贴着地面', () => {
+  const cat = makeCat();
+  const lean = 0.2;
+  for (const squash of [0.2, -0.15, 0]) {
+    act(cat, { lean, squash, lift: 0 });
+    const up = dirOf(cat, 0, 1, 0);
+    const a = 1 - squash;
+    assert.ok(near(cat.root.position.y + lowest(cat), 0, 1e-9), `压扁 ${squash} 时身体最低点贴地：${cat.root.position.y + lowest(cat)}`);
+    assert.ok(near(deformLocal(cat, 0, -1, 0).dot(up), -1, 1e-9), '身体底部是锚点，不动');
+    assert.ok(near(deformLocal(cat, 0, 1, 0).dot(up), 2 * a - 1, 1e-9), `头顶沿身体轴线压到 ${2 * a - 1}`);
+    const wide = 1 + (1 / Math.sqrt(a) - 1) * Math.cos(lean);
+    assert.ok(near(new THREE.Vector3(1, 0, 0).applyMatrix4(cat.deform.matrix).x, wide, 1e-9), '左右鼓出');
+    assert.ok(near(new THREE.Vector3(0, 0, 1).applyMatrix4(cat.deform.matrix).z, 1 / Math.sqrt(a), 1e-9), '前后鼓出');
+  }
+  // 不压扁时球心高度不变
+  act(cat, { lean, squash: 0, lift: 0 });
+  assert.ok(near(cat.root.position.y, BALL_RADIUS, 1e-9));
+});
+
+test('待机：左右摇时两只脚都踩在原来的位置上（矮的一侧腿缩短、高的一侧伸长）', () => {
+  const cat = makeCat();
+  const lean = 0.26;
+  const FOOT_X = 0.5 - 0.515 * Math.sin(0.2);
+  const FOOT_Y = 1 + 0.1 - 0.58 - 0.515 * Math.cos(0.2);
+  /** 脚底现在在哪（世界坐标）。 */
+  const footTip = (l) => {
+    const tip = new THREE.Vector3(0, -0.515 * l.pivot.scale.y, 0).applyQuaternion(l.pivot.quaternion).add(l.pivot.position);
+    tip.y += cat.model.position.y;
+    return deformLocal(cat, tip.x, tip.y, tip.z).add(cat.root.position);
+  };
+  const planted = (msg) => {
+    for (const l of cat.limbs) {
+      const p = footTip(l);
+      assert.ok(near(p.x, l.x * FOOT_X, 1e-6) && near(p.y, FOOT_Y, 1e-6) && near(p.z, l.z * 0.42, 1e-6), `${msg}：脚 (${l.x}, ${l.z}) 在 ${p.x}, ${p.y}, ${p.z}`);
+    }
+  };
+  act(cat, { lean, squash: 0, lift: 0 });
+  planted('只歪不压扁');
+  const left = cat.limbs.find((l) => l.x > 0); // 往左倒：左腿在低处
+  const right = cat.limbs.find((l) => l.x < 0);
+  assert.ok(left.pivot.scale.y < 0.95, `低处的腿缩短：${left.pivot.scale.y}`);
+  assert.ok(right.pivot.scale.y > 1.15, `高处的腿伸长：${right.pivot.scale.y}`);
+  act(cat, { lean, squash: 0.2, lift: 0 });
+  planted('歪着压扁');
+  act(cat, { lean: -lean, squash: -0.1, lift: 0 });
+  planted('往另一边歪并拉长');
+  // 跳起来：脚跟着身体离地，腿不再伸长去够地面
+  act(cat, { lean, squash: 0, lift: 0.5 });
+  for (const l of cat.limbs) assert.ok(near(footTip(l).y, FOOT_Y + 0.5, 1e-6), `腾空时脚离地：${footTip(l).y}`);
+  // 动作结束：腿回到正常长度和角度
+  cat.root.position.set(0, BALL_RADIUS, 0);
+  cat.setAct(null);
+  run(cat, 0.6);
+  for (const l of cat.limbs) {
+    assert.ok(near(l.pivot.scale.y, 1, 1e-3) && near(l.pivot.rotation.z, l.baseSplay, 1e-3), `腿回到原样：${l.pivot.scale.y}, ${l.pivot.rotation.z}`);
+  }
+});
+
+test('待机：腾空时整只猫离地', () => {
+  const cat = makeCat();
+  act(cat, { lean: 0, squash: 0, lift: 0.5 });
+  assert.ok(near(cat.root.position.y, BALL_RADIUS + 0.5, 1e-9), `球心高度 ${cat.root.position.y}`);
+  act(cat, { lean: 0.2, squash: 0, lift: 0.5 });
+  assert.ok(near(cat.root.position.y, BALL_RADIUS + 0.5, 1e-9), '歪着跳也是离地这么高');
+});
+
+test('待机：飞机耳（耳朵向外压平）和前爪撑地', () => {
+  const cat = makeCat();
+  act(cat, { earFlat: 1, paws: 1 });
+  for (const g of cat.ears) {
+    assert.ok(closeQuat(g.quaternion, g.userData.flatQuat), '耳朵转到飞机耳');
+    const side = g.userData.base.x < 0 ? -1 : 1;
+    const dir = new THREE.Vector3(0, 1, 0).applyQuaternion(g.quaternion);
+    assert.ok(dir.x * side > 0.9, `耳朵朝外：${dir.x}, ${dir.y}, ${dir.z}`);
+  }
+  for (const l of cat.limbs) {
+    assert.ok(near(l.pivot.rotation.x, l.z > 0 ? -0.3 : 0.12), `腿 ${l.x},${l.z}：${l.pivot.rotation.x}`);
+    assert.ok(near(l.pivot.rotation.z, l.baseSplay * 1.5), '爪子撑开一点');
+  }
+  act(cat, { earFlat: 0.5, paws: 0 });
+  assert.ok(near(cat.limbs[0].pivot.rotation.x, 0), '前爪收回');
+  assert.ok(!closeQuat(cat.ears[0].quaternion, cat.ears[0].userData.baseQuat), '耳朵转到一半');
+  act(cat, { earFlat: 0, paws: 0 });
+  for (const g of cat.ears) assert.ok(closeQuat(g.quaternion, g.userData.baseQuat), '耳朵竖回来');
+});
+
+test('待机：装扮挂点跟着身体一起倾斜', () => {
+  const cat = makeCat();
+  const lean = 0.25;
+  act(cat, { lean, squash: 0, lift: 0 });
+  const off = wearOffset(cat);
+  const top = 1 + cat.model.position.y;
+  assert.ok(near(off.x, top * Math.sin(lean), 1e-9) && near(off.y, top * Math.cos(lean), 1e-9) && near(off.z, 0, 1e-9), `偏移 ${off.x}, ${off.y}, ${off.z}`);
+  assert.ok(near(wearDir(cat, 0, 1, 0).x, Math.sin(lean), 1e-9), '帽子跟着歪');
+});
+
+test('待机：不玩动作之后姿势在约 0.15 秒内收回去', () => {
+  const cat = makeCat();
+  act(cat, { lean: 0.2, squash: 0.15, lift: 0.3, earFlat: 1, paws: 1 });
+  cat.root.position.set(0, BALL_RADIUS, 0);
+  cat.setAct(null);
+  run(cat, 0.15);
+  assert.ok(Math.abs(cat.actCur.lean) < 0.2 * 0.1 + 1e-9, `0.15 秒后只剩一成左右：${cat.actCur.lean}`);
+  run(cat, 0.5);
+  for (const k of ['lean', 'squash', 'lift', 'earFlat', 'paws']) assert.ok(Math.abs(cat.actCur[k]) < 1e-3, `${k} = ${cat.actCur[k]}`);
+  assert.ok(dirOf(cat, 0, 1, 0).y > 1 - 1e-6, '站直');
+  assert.ok(closeQuat(cat.ears[0].quaternion, cat.ears[0].userData.baseQuat, 1e-3), '耳朵竖回来');
+  assert.ok(near(cat.limbs[0].pivot.rotation.x, 0, 1e-3), '前爪收回');
+  assert.ok(Math.abs(cat.s) < 5e-3, `形变也回到 0：${cat.s}`);
+});
+
+test('待机：妙脆角耳朵掉落 → 落地前缩小到消失 → 整套动作结束时弹回来', () => {
+  const cat = makeCat('bugle');
+  run(cat, 0.3);
+  const base = cat.ears.map((g) => g.position.clone());
+  cat.dropEars();
+  assert.ok(cat.earFall, '开始掉落');
+  run(cat, 0.5);
+  for (let i = 0; i < 2; i++) {
+    const g = cat.ears[i];
+    assert.equal(g.visible, true, '刚掉下来时还看得见');
+    assert.ok(Math.abs(g.position.x) > Math.abs(base[i].x) + 0.5, `耳朵飞离了头顶：${g.position.x}`);
+    assert.ok(g.position.y < base[i].y - 0.3, `耳朵已经掉到头顶以下：${g.position.y} < ${base[i].y}`);
+    assert.ok(!closeQuat(g.quaternion, g.userData.baseQuat), '边掉边翻滚');
+  }
+  run(cat, 0.2);
+  for (const g of cat.ears) {
+    assert.equal(g.visible, false, '落地前缩小到消失');
+    assert.ok(g.scale.x < 0.05, `缩到几乎没有：${g.scale.x}`);
+  }
+  assert.ok(cat.earFall, '整套动作结束前一直是"耳朵不在头上"');
+  // 再掉一次不会重复触发
+  const t = cat.earFall.t;
+  cat.dropEars();
+  assert.equal(cat.earFall.t, t);
+
+  cat.restoreEars();
+  assert.equal(cat.earFall, null);
+  run(cat, DT);
+  for (let i = 0; i < 2; i++) {
+    const g = cat.ears[i];
+    assert.equal(g.visible, true);
+    assert.ok(closeQuat(g.quaternion, g.userData.baseQuat), '回到原来的朝向');
+    assert.ok(near(g.position.x, base[i].x, 1e-9) && near(g.position.y, base[i].y, 1e-9) && near(g.position.z, base[i].z, 1e-9), '回到原来的位置');
+  }
+  let maxScale = 0;
+  for (let i = 0; i < 40; i++) {
+    run(cat, DT);
+    maxScale = Math.max(maxScale, cat.ears[0].scale.x);
+  }
+  assert.ok(near(cat.ears[0].scale.x, 1, 0.01), `回到正常大小：${cat.ears[0].scale.x}`);
+  assert.ok(maxScale > 1.02 && maxScale < 1.25, `弹出时带一点过冲：${maxScale}`);
+});
+
+test('待机：reset / copyState 会停掉动作并把耳朵放回头上', () => {
+  const cat = makeCat('bugle');
+  cat.dropEars();
+  run(cat, 1.2);
+  cat.setAct({ lean: 0.2, squash: 0.1, lift: 0.2, earFlat: 0, paws: 0 });
+  cat.reset();
+  assert.equal(cat.act, null);
+  assert.equal(cat.earFall, null);
+  assert.ok(Object.values(cat.actCur).every((v) => v === 0));
+  for (const g of cat.ears) {
+    assert.equal(g.visible, true);
+    assert.ok(closeQuat(g.quaternion, g.userData.baseQuat));
+    assert.ok(near(g.scale.x, 1) && near(g.position.x, g.userData.base.x) && near(g.position.y, g.userData.base.y));
+  }
+
+  const a = makeCat();
+  a.dropEars();
+  run(a, 0.3);
+  a.setAct({ lean: 0.2 });
+  const b = makeCat('bugle');
+  b.copyState(a);
+  assert.equal(b.act, null);
+  assert.equal(b.earFall, null);
+  for (const g of b.ears) assert.equal(g.visible, true);
+});
+
