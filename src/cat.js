@@ -559,11 +559,11 @@ export class Cat {
       const bugleMat = new THREE.MeshStandardMaterial({ map: createBugleTexture(), roughness: 0.7, metalness: 0 });
       for (const side of [-1, 1]) {
         const g = new THREE.Group();
-        // 底部埋进头顶（整个底圈都在球面以内），露出来的部分约 0.9 个头半径
-        g.position.set(0.6 * side, 0.8, 0.15).normalize().multiplyScalar(0.76);
+        // 底部埋进头顶（整个底圈都在球面以内），露出来的部分约 0.75 个头半径
+        g.position.set(0.6 * side, 0.8, 0.15).normalize().multiplyScalar(0.8);
         g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0.7 * side, 0.71, 0.12).normalize());
         const ear = mesh(bugleGeo, bugleMat);
-        ear.scale.set(1.2, 1.2, 1.08);
+        ear.scale.set(1, 1, 0.9);
         addOutline(ear, 1.08, 1.035, 1.08);
         g.add(ear);
         g.userData.base = g.position.clone();
