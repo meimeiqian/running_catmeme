@@ -1,7 +1,7 @@
 // 装扮：按系列分类，一套衣服所有角色共用；每个角色各自记自己穿的是哪一件。
 //
 // 每个系列是 { id, name, items }，每件衣服是 { id, name, build(ctx) }：
-//   build(ctx) 返回一个 THREE.Object3D，挂在猫的装扮挂点（cat.wear：头顶、始终直立）上；
+//   build(ctx) 返回一个 THREE.Object3D，挂在猫的装扮挂点（cat.wearSoft：头顶，跟着身体压扁 / 拉长，滚动时收起来）上；
 //   ctx.map 是这件衣服的贴图（main.js 按衣服 id 传进来），不用贴图的纯 3D 衣服可以忽略它。
 // 衣服 id 全局唯一，网址的 # 后面用它记录当前角色穿的是哪件。
 import * as THREE from 'three';

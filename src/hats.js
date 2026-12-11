@@ -2,6 +2,8 @@
 //
 // 坐标：原点在猫的头顶，+Y 朝上，+Z 是猫的正前方，+X 是猫的左侧（从正面看是右边）。
 // 猫的头是半径 1 的球，所以帽檐要往下埋一点才贴得住头；帽尖照着原图往 +X 弯下去。
+// 帽身是软的：比硬帽子矮一点，帽尖软软地垂下来，弯折的地方起几道浅褶；
+// 戴在头上以后还会跟着猫一起压扁、摆动（见 cat.js 里的 wearSoft）。
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -189,12 +191,15 @@ function scaleUV(geo, su, sv) {
 
 /**
  * 弯尖的圆锥：中心线是一条三次贝塞尔（先向上，再朝 +X 弯下去），半径从 r0 收到 r1。
+ * fold > 0 时在弯折的那一段起几道浅浅的褶子（软布帽的样子），帽口和帽尖不受影响。
  * 返回 { geometry, surface(t, th) }：surface 给出圆锥表面上一点的位置、外法线和沿中心线的切向，
  * 用来把小挂件（蝴蝶结、铃铛、雪花）贴到锥面上。th = 90° 是正前方，180° 是猫的左侧。
  */
-function bentCone({ r0, r1, power = 0.78, p0, p1, p2, p3, seg = 30, radial = 36 }) {
+function bentCone({ r0, r1, power = 0.78, p0, p1, p2, p3, seg = 30, radial = 36, fold = 0 }) {
   const curve = new THREE.CubicBezierCurve3(v3(...p0), v3(...p1), v3(...p2), v3(...p3));
-  const radius = (t) => r1 + (r0 - r1) * Math.pow(1 - t, power);
+  const base = (t) => r1 + (r0 - r1) * Math.pow(1 - t, power);
+  const foldAt = (t, th) => Math.exp(-(((t - 0.62) / 0.26) ** 2)) * (0.6 * Math.sin(2 * th + 6 * t + 0.6) + 0.4 * Math.sin(3 * th - 5 * t + 2.1));
+  const radius = (t, th = 0) => base(t) * (1 + fold * foldAt(t, th));
   const surface = (t, th) => {
     const ta = Math.max(0, t - 1e-3);
     const tb = Math.min(1, t + 1e-3);
@@ -203,12 +208,12 @@ function bentCone({ r0, r1, power = 0.78, p0, p1, p2, p3, seg = 30, radial = 36 
     const N = v3(-T.y, T.x, 0).normalize(); // 弯的那一侧
     const B = v3(0, 0, 1);
     const ds = curve.getPoint(tb).distanceTo(curve.getPoint(ta)) / (tb - ta); // 中心线走多快
-    const slope = (radius(tb) - radius(ta)) / (tb - ta) / ds; // 半径随弧长的变化
+    const slope = (radius(tb, th) - radius(ta, th)) / (tb - ta) / ds; // 半径随弧长的变化
     const cs = Math.cos(th);
     const sn = Math.sin(th);
     const normal = v3(0, 0, 0).addScaledVector(N, cs).addScaledVector(B, sn).addScaledVector(T, -slope).normalize();
-    const pos = c.clone().addScaledVector(N, radius(t) * cs).addScaledVector(B, radius(t) * sn);
-    return { pos, normal, tangent: T, radius: radius(t) };
+    const pos = c.clone().addScaledVector(N, radius(t, th) * cs).addScaledVector(B, radius(t, th) * sn);
+    return { pos, normal, tangent: T, radius: radius(t, th) };
   };
   const count = (seg + 1) * (radial + 1) + 1;
   const pos = new Float32Array(count * 3);
@@ -246,7 +251,8 @@ function bentCone({ r0, r1, power = 0.78, p0, p1, p2, p3, seg = 30, radial = 36 
   geometry.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geometry.setIndex(index);
-  return { geometry, surface };
+  // 有了褶子之后，解析法线不再准确（没算绕轴方向的起伏），按网格重新算一遍
+  return { geometry: fold ? weldNormals(geometry) : geometry, surface };
 }
 
 /** 把小挂件贴到圆锥表面：t 沿高度（0 底 → 1 尖），deg 是从正前方往猫的左侧偏的角度，lift 是离表面多高。 */
@@ -273,8 +279,8 @@ function pompomGeometry(r = 0.17) {
   return fluff(new THREE.SphereGeometry(r, 22, 16), r * 0.12, r * 40);
 }
 
-/** 圣诞帽的基本款：红锥 + 白帽檐 + 白绒球。 */
-const SANTA = { r0: 0.44, r1: 0.06, power: 0.78, p0: [0, -0.06, 0], p1: [-0.05, 0.6, 0], p2: [0.22, 1.0, 0], p3: [0.6, 0.62, 0] };
+/** 圣诞帽的基本款：红锥 + 白帽檐 + 白绒球。锥身是软的：比原来矮一点，帽尖软软地垂向一侧。 */
+const SANTA = { r0: 0.46, r1: 0.055, power: 0.72, p0: [0, -0.06, 0], p1: [-0.07, 0.46, 0], p2: [0.12, 0.82, 0], p3: [0.62, 0.38, 0], fold: 0.07 };
 function santa({ coneMat = 'red', brim = true, pompom = true, shape = {} } = {}) {
   const group = new THREE.Group();
   const cone = bentCone({ ...SANTA, ...shape });
@@ -629,7 +635,7 @@ function hat3() {
 function hat4() {
   const { group } = santa({
     pompom: false,
-    shape: { r0: 0.45, r1: 0.03, power: 0.6, p1: [-0.03, 0.42, 0], p2: [0.08, 0.7, 0], p3: [0.24, 0.62, 0] },
+    shape: { r0: 0.46, r1: 0.03, power: 0.62, p1: [-0.05, 0.36, 0], p2: [0.08, 0.62, 0], p3: [0.34, 0.42, 0], fold: 0.06 },
   });
   for (const s of [-1, 1]) {
     const antler = createAntler(s);
@@ -726,7 +732,7 @@ function hat9() {
 
 /** 10 格纹蝴蝶结帽 */
 function hat10() {
-  const { group, cone } = santa({ pompom: false, shape: { r1: 0.05, p1: [-0.03, 0.55, 0], p2: [0.1, 0.88, 0], p3: [0.3, 0.8, 0] } });
+  const { group, cone } = santa({ pompom: false, shape: { r1: 0.05, p1: [-0.04, 0.46, 0], p2: [0.08, 0.76, 0], p3: [0.4, 0.56, 0], fold: 0.07 } });
   group.add(placeOn(cone, createBow({ size: 1.1, material: 'plaid' }), 0.12, 0, 0.07));
   for (const deg of [-96, 96]) group.add(placeOn(cone, add(new THREE.Group(), pompomGeometry(0.2), mat('white')), 0.5, deg, 0.1));
   return group;

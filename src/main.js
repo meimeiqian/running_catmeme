@@ -123,7 +123,7 @@ scene.add(glowLight);
 
 // —— 物理状态 ——
 const ball = createBall();
-const input = { x: 0, z: 0, jumpHeld: false, jumpPressed: false };
+const input = { x: 0, z: 0, jumpHeld: false, jumpPressed: false, boost: false };
 const events = [];
 let facing = 0; // 猫的朝向（0 = 面向 +Z，也就是初始相机方向）
 const cats = new Map(); // 角色实例：加载时全部建好，切换时只切 visible
@@ -297,6 +297,10 @@ function resetBall() {
   ball.bounceLock = 0;
   ball.jumpBuffer = 0;
   input.jumpPressed = false;
+  input.boost = false;
+  movePhase = 0;
+  walkKey = null;
+  releasedFor = 0;
   facing = 0;
   if (cat) cat.reset();
   view.yaw = 0;
@@ -340,9 +344,29 @@ function reroll() {
 
 // —— 键盘 ——
 const keys = new Set();
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+// 走 / 滚靠"同一个方向键按了几次"决定：按一次只走路（恒速），松开后很快再按同一个键才开始滚
+const REPRESS_WINDOW = 0.5; // 松开方向键后这么久之内再按同一个键，算"再按一次"；超过就又从走路开始
+let movePhase = 0; // 0 = 还没按（站着），1 = 已按一次（走路），2 = 再按一次（滚）
+let walkKey = null; // 第一次按的是哪个方向键
+let releasedFor = 0; // 方向键已经松开多久了
+function anyMoveKeyHeld() {
+  for (const k of keys) if (MOVE_KEYS.has(k)) return true;
+  return false;
+}
+/** 方向键按下（不含长按的自动重复）：松开后 0.5 秒内再按同一个键就是第二次。 */
+function pressMove(code) {
+  if (movePhase === 1 && code === walkKey && !anyMoveKeyHeld() && releasedFor <= REPRESS_WINDOW) {
+    movePhase = 2; // 同一个键连按两次 → 滚
+  } else if (movePhase !== 2) {
+    movePhase = 1; // 第一次按、换了键、或者隔得太久 → 走路
+    walkKey = code;
+  }
+}
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
   if (e.repeat) return;
+  if (MOVE_KEYS.has(e.code)) pressMove(e.code);
   keys.add(e.code);
   if (e.code === 'Space') input.jumpPressed = true;
   if (/^Digit[1-9]$/.test(e.code)) {
@@ -545,7 +569,7 @@ function updateVisuals(dt, time) {
   if (speedH > 0.8) facing = lerpAngle(facing, Math.atan2(ball.vel.x, ball.vel.z), 1 - Math.exp(-dt * 14));
   cat.root.position.copy(ball.pos);
   cat.setFacing(facing);
-  cat.update(dt, { vx: ball.vel.x, vz: ball.vel.z, grounded: ball.grounded, time });
+  cat.update(dt, { vx: ball.vel.x, vz: ball.vel.z, grounded: ball.grounded, time, roll: input.boost });
 
   // 黄色拖尾：速度越快越亮
   const k = smoothstep(0.8, 5, speed);
@@ -593,6 +617,14 @@ let time = 0;
 function advance(dt) {
   time += dt;
   readInput();
+  // 松开方向键超过一小段时间就回到"还没按"：只有连着按（松开后很快再按）才算第二次
+  if (input.x === 0 && input.z === 0) {
+    releasedFor += dt;
+    if (releasedFor > REPRESS_WINDOW) movePhase = 0;
+  } else {
+    releasedFor = 0;
+  }
+  input.boost = movePhase === 2;
   acc += dt;
   while (acc >= STEP) {
     stepBall(ball, input, STEP, current.world, events);

@@ -22,11 +22,14 @@
   #top { top: 16px; left: 18px; display: flex; gap: 8px; align-items: center; }
   #top .name { color: #4a5361; font-weight: 600; }
   #speed { color: #3d4654; font-weight: 600; font-variant-numeric: tabular-nums; }
-  #top #outfit-btn { pointer-events: auto; font: inherit; color: #4a5361; cursor: pointer; }
-  #top #outfit-btn:hover, #top #outfit-btn.on { background: #fff; border-color: #cfd5dd; }
-  /* 装扮面板：系列标签 + 衣服网格 */
+  /* 底栏：左下角是角色切换 + 装扮按钮，右边是操作提示（自动让开左下角那一组，窄屏时换行） */
+  #bottom { left: 18px; right: 18px; bottom: 18px; display: flex; align-items: flex-end; gap: 16px; }
+  #pick { flex: none; display: flex; gap: 8px; align-items: center; }
+  #pick #outfit-btn { pointer-events: auto; font: inherit; color: #4a5361; cursor: pointer; }
+  #pick #outfit-btn:hover, #pick #outfit-btn.on { background: #fff; border-color: #cfd5dd; }
+  /* 装扮面板：系列标签 + 衣服网格，从左下角按钮的上方弹出 */
   #outfit-panel {
-    top: 58px; left: 18px; width: 328px; max-width: calc(100% - 36px); box-sizing: border-box;
+    left: 18px; bottom: 58px; z-index: 2; width: 328px; max-width: calc(100% - 36px); box-sizing: border-box;
     pointer-events: auto; padding: 10px 12px 12px; border-radius: 14px;
     background: rgba(255, 255, 255, .94); border: 1px solid #e7eaee; box-shadow: 0 6px 24px rgba(20, 30, 50, .12);
   }
@@ -51,7 +54,7 @@
   .seg button.on { background: #4a5361; color: #fff; }
   #scenes #reroll { padding: 6px 12px; border: 1px solid #e7eaee; background: rgba(255, 255, 255, .88); box-shadow: 0 1px 4px rgba(20, 30, 50, .05); }
   #scenes #reroll[hidden] { display: none; }
-  #hint { left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; align-items: center; width: max-content; max-width: calc(100% - 36px); }
+  #hint { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; align-items: center; }
   #hint span { display: inline-flex; align-items: center; gap: 4px; }
   kbd {
     display: inline-block; min-width: 12px; padding: 1px 6px; border-radius: 5px; text-align: center;
@@ -72,8 +75,21 @@
 <div id="top" class="hud">
   <div class="pill name">猫 meme 球</div>
   <div class="pill">速度 <span id="speed">0.0</span></div>
-  <div id="cat-list" class="pill seg" role="group" aria-label="角色"></div>
-  <button id="outfit-btn" class="pill" type="button" aria-haspopup="true" aria-expanded="false" title="给当前角色换装扮">装扮</button>
+</div>
+
+<div id="bottom" class="hud">
+  <div id="pick">
+    <div id="cat-list" class="pill seg" role="group" aria-label="角色"></div>
+    <button id="outfit-btn" class="pill" type="button" aria-haspopup="true" aria-expanded="false" title="给当前角色换装扮">装扮</button>
+  </div>
+  <div id="hint" class="pill">
+    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 走路（连按两次同一键开始滚）</span>
+    <span>鼠标 视角</span>
+    <span><kbd>空格</kbd> 跳跃（按住跳得更高）</span>
+    <span>滚轮 缩放</span>
+    <span><kbd>1</kbd><kbd>2</kbd> 切换场景</span>
+    <span><kbd>C</kbd> 切换角色</span>
+  </div>
 </div>
 
 <div id="outfit-panel" class="hud" hidden>
@@ -89,15 +105,6 @@
 <div id="scenes" class="hud">
   <button id="reroll" type="button" title="换一批随机障碍（R）">换一批</button>
   <div id="scene-list" class="pill seg" role="group" aria-label="场景"></div>
-</div>
-
-<div id="hint" class="hud pill">
-  <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动</span>
-  <span>鼠标 视角</span>
-  <span><kbd>空格</kbd> 跳跃（按住跳得更高）</span>
-  <span>滚轮 缩放</span>
-  <span><kbd>1</kbd><kbd>2</kbd> 切换场景</span>
-  <span><kbd>C</kbd> 切换角色</span>
 </div>
 
 <div id="fail" hidden></div>

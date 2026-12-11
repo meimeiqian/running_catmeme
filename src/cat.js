@@ -9,12 +9,18 @@ const SRC_SCALE = 2;
 const BODY_LIFT = 0.1; // 身体中心比碰撞球心高一点，让脚露在球体下面
 
 // —— 走 / 滚 ——
-const ROLL_START = 10; // 水平速度超过它：开始滚
-const ROLL_STOP = 9.8; // 降到它以下：转回直立接着走（留一点余量，避免在 10 附近来回切换）
+export const ROLL_START = 13; // 水平速度超过它：开始滚（走路速度 12 不会超过它）
+export const ROLL_STOP = 12.5; // 降到它以下：转回直立接着走（留一点余量，避免在阈值附近来回切换）
 const RECOVER_TIME = 0.24; // 从滚动的姿态转回直立所用的秒数
 const LEAN = 0.1; // 走的时候身体前倾的最大角度（弧度）
 const TUCK_SCALE = 0.3; // 滚动时耳朵 / 四肢 / 尾巴缩到这么小（藏进身体里）
 const TUCK_PULL = 0.55; // 同时向球心收
+
+// —— 装扮的"软"：帽檐贴着脑袋不动，越往上越滞后，摆起来像布做的 ——
+const SWAY_K = 200; // 帽尖摆动的弹簧刚度（越大摆得越快）
+const SWAY_C = 9; // 阻尼（越小晃得越久）
+const SWAY_GAIN = 0.026; // 猫的加速度 → 帽尖偏移（加速度 10 时偏 0.26）
+const SWAY_MAX = 0.36; // 帽尖最多偏多少（帽高按 1 算）
 
 const STRIPES = [-0.85, -0.3, 0.25, 0.8]; // 条纹位置：从尾到头沿后背的弧度（0 = 正后方）
 const STRIPE_HALF = 0.105; // 条纹半宽（弧度）
@@ -354,6 +360,7 @@ const _mw = new THREE.Matrix4();
 const _ml = new THREE.Matrix4();
 const _rot = new THREE.Matrix4();
 const _rotT = new THREE.Matrix4();
+const _shear = new THREE.Matrix4();
 const _c = new THREE.Vector3();
 const _v = new THREE.Vector3();
 
@@ -525,10 +532,21 @@ export class Cat {
     this.id = LOOKS[id] ? id : DEFAULT_LOOK;
     this.root = new THREE.Group(); // 位于碰撞球心，随朝向转动
     this.root.rotation.order = 'YXZ';
-    // 装扮的挂点：始终直立（只跟朝向和走路时的前倾走，不跟着球滚），位置在头顶
+    // 装扮的挂点：位置在头顶，朝向只跟猫的朝向和走路时的前倾走（不跟着球滚）
     this.wear = new THREE.Group();
+    // 软的那一层：跟着身体一起压扁 / 拉长，帽尖滞后摆动；滚动时和耳朵、四肢一起收起来
+    this.wearSoft = new THREE.Group();
+    this.wearSoft.matrixAutoUpdate = false;
+    this.wear.add(this.wearSoft);
     this.outfit = null;
     this.wearLean = 0;
+    this.swayX = 0; // 帽尖往猫的左侧（+X）/ 右侧偏多少
+    this.swayZ = 0; // 帽尖往猫的前方（+Z）/ 后方偏多少
+    this.swayXV = 0;
+    this.swayZV = 0;
+    this.pvx = 0; // 上一帧的水平速度，用来算加速度
+    this.pvz = 0;
+    this.hasPrevV = false;
     this.pop = 1; // 换装时弹一下：1 = 正常大小
     this.popV = 0;
     this.deformWorld = new THREE.Matrix4(); // 形变（世界空间），用来算头顶被压到哪
@@ -662,24 +680,36 @@ export class Cat {
     this.applyWear();
   }
 
-  /** 穿上 / 脱下装扮（obj 为 null 就是脱下）。衣服挂在 this.wear 上。 */
+  /** 穿上 / 脱下装扮（obj 为 null 就是脱下）。衣服挂在 this.wearSoft 上。 */
   setOutfit(obj) {
-    if (this.outfit) this.wear.remove(this.outfit);
+    if (this.outfit) this.wearSoft.remove(this.outfit);
     this.outfit = obj || null;
-    if (this.outfit) this.wear.add(this.outfit);
+    if (this.outfit) this.wearSoft.add(this.outfit);
     this.pop = 0.6;
     this.popV = 0;
     this.applyWear();
   }
 
-  /** 摆放装扮挂点：位置在（直立时的）头顶，朝向跟着猫的朝向。 */
+  /** 摆放装扮挂点：位置在（直立时的）头顶，朝向跟着猫的朝向；软的那一层单独算矩阵。 */
   applyWear() {
     // 先按"直立 + 前倾"算出头顶在哪，再套上形变（落地压扁时帽子跟着降下去）
     _tq.setFromAxisAngle(_y, this.facing).multiply(_lq.setFromAxisAngle(_x, this.wearLean));
-    _v.set(0, 1 + this.model.position.y, 0).applyQuaternion(_tq).applyMatrix4(this.deformWorld).add(this.deformShift);
+    _v.set(0, (1 + this.model.position.y) * (1 + (TUCK_PULL - 1) * Math.max(0, this.tuck)), 0)
+      .applyQuaternion(_tq)
+      .applyMatrix4(this.deformWorld)
+      .add(this.deformShift);
     this.wear.position.copy(this.root.position).add(_v);
     this.wear.quaternion.copy(_tq);
-    this.wear.scale.setScalar(this.pop);
+    // 滚动时和耳朵、四肢一起收进身体：缩到没有，并且不显示；转回直立时带一点过冲弹出来
+    this.wear.scale.setScalar(this.pop * Math.max(0, 1 - this.tuck));
+    this.wearSoft.visible = this.tuck < 0.97;
+    // 软：先把帽尖"剪"到滞后的位置（帽檐不动，越往上偏得越多），再跟着身体一起压扁 / 拉长
+    _rot.makeRotationFromQuaternion(_tq);
+    _rotT.copy(_rot).transpose();
+    _ml.multiplyMatrices(_rotT, this.deformWorld).multiply(_rot);
+    _shear.set(1, this.swayX, 0, 0, 0, 1, 0, 0, 0, this.swayZ, 1, 0, 0, 0, 0, 1);
+    this.wearSoft.matrix.multiplyMatrices(_ml, _shear);
+    this.wearSoft.matrixWorldNeedsUpdate = true;
   }
 
   /** 回到初始的直立姿态（面朝 +Z）。 */
@@ -696,6 +726,11 @@ export class Cat {
     this.air = 0;
     this.root.quaternion.copy(this.q);
     this.wearLean = 0;
+    this.swayX = 0;
+    this.swayZ = 0;
+    this.swayXV = 0;
+    this.swayZV = 0;
+    this.hasPrevV = false;
     this.applyTuck();
     this.applyDeform();
     this.applyWear();
@@ -720,6 +755,13 @@ export class Cat {
     this.air = other.air;
     this.axis.copy(other.axis);
     this.wearLean = other.wearLean;
+    this.swayX = other.swayX;
+    this.swayZ = other.swayZ;
+    this.swayXV = other.swayXV;
+    this.swayZV = other.swayZV;
+    this.pvx = other.pvx;
+    this.pvz = other.pvz;
+    this.hasPrevV = other.hasPrevV;
     this.pop = other.pop;
     this.popV = other.popV;
     this.root.quaternion.copy(this.q);
@@ -806,14 +848,15 @@ export class Cat {
   }
 
   /**
-   * @param {{vx:number, vz:number, grounded:boolean, time:number}} state 水平速度（世界坐标）、是否落地、累计时间
+   * @param {{vx:number, vz:number, grounded:boolean, time:number, roll?:boolean}} state 水平速度（世界坐标）、是否落地、累计时间；
+   *   roll 为真时（再按一次方向键）立刻开始滚，不看速度；不传就只按速度判断
    */
-  update(dt, { vx, vz, grounded, time }) {
-    // —— 走 / 滚：水平速度超过 ROLL_START 整只猫像球一样滚，绕"上 × 速度方向"的轴转过 路程 / 半径 ——
+  update(dt, { vx, vz, grounded, time, roll }) {
+    // —— 走 / 滚：水平速度超过 ROLL_START（或 roll 为真）整只猫像球一样滚，绕"上 × 速度方向"的轴转过 路程 / 半径 ——
     const speedH = Math.hypot(vx, vz);
-    if (!this.rolling && speedH > ROLL_START) {
+    if (!this.rolling && (roll || speedH > ROLL_START)) {
       this.rolling = true;
-    } else if (this.rolling && speedH < ROLL_STOP) {
+    } else if (this.rolling && !roll && speedH < ROLL_STOP) {
       this.rolling = false;
       this.recover = 0;
       this.from.copy(this.q);
@@ -856,7 +899,31 @@ export class Cat {
       this.pop += this.popV * h;
       left -= h;
     }
-    // 装扮挂点：滚动时帽子保持端正；走路时跟着身体前倾（平滑过渡）
+    // 装扮的软：猫一加速，帽尖就滞后；停下来时往前甩一下再晃回去
+    let ax = 0;
+    let az = 0;
+    if (dt > 1e-6 && this.hasPrevV) {
+      ax = (vx - this.pvx) / dt;
+      az = (vz - this.pvz) / dt;
+    }
+    this.pvx = vx;
+    this.pvz = vz;
+    this.hasPrevV = true;
+    const fx = Math.sin(this.facing); // 猫的前方
+    const fz = Math.cos(this.facing);
+    const clampSway = (v) => Math.min(SWAY_MAX, Math.max(-SWAY_MAX, v));
+    const swayTargetX = clampSway(-(ax * fz - az * fx) * SWAY_GAIN); // 猫的左侧是 (fz, -fx)
+    const swayTargetZ = clampSway(-(ax * fx + az * fz) * SWAY_GAIN);
+    left = dt;
+    while (left > 1e-6) {
+      const h = Math.min(left, 1 / 120);
+      this.swayXV += (SWAY_K * (swayTargetX - this.swayX) - SWAY_C * this.swayXV) * h;
+      this.swayX += this.swayXV * h;
+      this.swayZV += (SWAY_K * (swayTargetZ - this.swayZ) - SWAY_C * this.swayZV) * h;
+      this.swayZ += this.swayZV * h;
+      left -= h;
+    }
+    // 装扮挂点：走路时跟着身体前倾（平滑过渡）；滚动时收起来
     const leanTarget = this.rolling ? 0 : LEAN * Math.min(1, speedH / ROLL_START) * (grounded ? 1 : 0.5);
     this.wearLean += (leanTarget - this.wearLean) * (1 - Math.exp(-dt * 12));
 

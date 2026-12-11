@@ -6,9 +6,11 @@ export const BALL_RADIUS = 1;
 
 export const TUNING = {
   gravity: 30,
-  maxSpeed: 25, // 水平最大速度（单位/秒）
-  accel: 40, // 有输入时的加速度
-  friction: 40, // 无输入时的减速度
+  maxSpeed: 20, // 滚起来时的最高速度（单位/秒）
+  walkSpeed: 12, // 按一次方向键时的走路速度：走到这个速度就不再变快，也不会滚
+  accel: 10, // 走路时的加速度：约 1.2 秒走到走路速度
+  rollAccel: 60, // 滚起来（再按一次方向键）时的加速度：很快冲到最高速度
+  friction: 40, // 无输入时的减速度（往回按、滚完再按住时也用它收住速度）
   airControl: 0.75, // 空中操控系数
   jumpSpeed: 11.5, // 起跳初速度
   holdBoostTime: 0.2, // 起跳后这段时间内按住空格，重力减弱 → 跳得更高
@@ -337,7 +339,8 @@ export function castCameraRay(world, ox, oy, oz, dx, dy, dz, maxDist) {
 
 /**
  * 推进一个物理步长。
- * input: { x, z, jumpHeld, jumpPressed }，x/z 是世界坐标下的期望方向（单位向量或 0）。
+ * input: { x, z, jumpHeld, jumpPressed, boost }，x/z 是世界坐标下的期望方向（单位向量或 0），
+ *        boost 为真时目标速度是 maxSpeed，否则是 walkSpeed。
  * events: 追加 { type: 'jump' | 'land' | 'bounce', ... }。
  */
 export function stepBall(ball, input, dt, world, events) {
@@ -372,9 +375,16 @@ export function stepBall(ball, input, dt, world, events) {
   const ctrl = ball.bounceLock > 0 ? 0.12 : 1;
   const hasInput = input.x !== 0 || input.z !== 0;
   if (hasInput) {
-    const rate = T.accel * (ball.grounded ? 1 : T.airControl) * ctrl;
-    const tx = input.x * T.maxSpeed;
-    const tz = input.z * T.maxSpeed;
+    // 按一次方向键只走到 walkSpeed（恒速走）；input.boost（再按一次方向键）才冲向最高速度
+    const boost = !!input.boost;
+    const top = boost ? T.maxSpeed : T.walkSpeed;
+    const sp = Math.hypot(ball.vel.x, ball.vel.z);
+    const along = ball.vel.x * input.x + ball.vel.z * input.z; // 当前速度在输入方向上的分量
+    // 往回按、或者刚滚完速度还在走路速度以上：按减速度收住；否则按加速度提速（滚起来时用更快的那个）
+    const base = along < 0 || (!boost && sp > top) ? T.friction : boost ? T.rollAccel : T.accel;
+    const rate = base * (ball.grounded ? 1 : T.airControl) * ctrl;
+    const tx = input.x * top;
+    const tz = input.z * top;
     const ddx = tx - ball.vel.x;
     const ddz = tz - ball.vel.z;
     const dist = Math.hypot(ddx, ddz);
@@ -408,6 +418,11 @@ export function stepBall(ball, input, dt, world, events) {
   for (let i = 0; i < boxes.length; i++) collideBox(ball, boxes[i], events, wantJump);
   const cyls = world.cylinders;
   for (let i = 0; i < cyls.length; i++) collideCylinder(ball, cyls[i], events, wantJump);
+
+  // 障碍物可能把球往下压（例如从下面顶到悬空的树叶层），地面要在最后再保证一次
+  if (ball.pos.y < BALL_RADIUS) {
+    resolveContact(ball, UP, BALL_RADIUS - ball.pos.y, events, wantJump);
+  }
 
   // —— 场地边界 ——
   const lim = world.bound.size - BALL_RADIUS;

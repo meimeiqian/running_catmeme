@@ -41,13 +41,49 @@ test('静止时稳稳停在地面上', () => {
   assert.ok(b.vel.length() < 1e-6);
 });
 
-test('有输入时加速到最大速度，无输入时停下', () => {
+test('按一次方向键：加速到走路速度后保持恒定，不会冲到最高速度', () => {
   const b = createBall();
-  run(b, EMPTY, 1, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
+  // 场地开大一点，别中途撞到边界
+  const FAR = createWorld([], { type: 'circle', size: TUNING.boundRadius + 200 });
+  run(b, FAR, 3, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
+  const speed = Math.hypot(b.vel.x, b.vel.z);
+  assert.ok(Math.abs(speed - TUNING.walkSpeed) < 1e-6, `走路速度 ${speed}`);
+  assert.ok(TUNING.walkSpeed < TUNING.maxSpeed, '走路速度低于滚动最高速度');
+  const z1 = b.pos.z;
+  run(b, FAR, 1, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
+  assert.ok(Math.abs(z1 - b.pos.z - TUNING.walkSpeed) < 1e-6, `匀速：1 秒走了 ${z1 - b.pos.z}`);
+});
+
+test('再按一次方向键（boost）：用更快的加速度冲到最高速度并维持；无输入时停下', () => {
+  const b = createBall();
+  const FAR = createWorld([], { type: 'circle', size: TUNING.boundRadius + 200 });
+  run(b, FAR, TUNING.walkSpeed / TUNING.accel + 0.1, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
+  assert.ok(Math.abs(Math.hypot(b.vel.x, b.vel.z) - TUNING.walkSpeed) < 1e-6);
+  const boost = { x: 0, z: -1, jumpHeld: false, jumpPressed: false, boost: true };
+  run(b, FAR, (TUNING.maxSpeed - TUNING.walkSpeed) / TUNING.rollAccel + 0.2, () => boost);
   assert.ok(Math.abs(Math.hypot(b.vel.x, b.vel.z) - TUNING.maxSpeed) < 1e-6);
+  assert.ok(TUNING.rollAccel > TUNING.accel * 2, '滚起来之后提速明显更快');
+  const z1 = b.pos.z;
+  run(b, FAR, 1, () => boost);
+  assert.ok(Math.abs(z1 - b.pos.z - TUNING.maxSpeed) < 1e-6, `维持最高速度：1 秒走了 ${z1 - b.pos.z}`);
   assert.ok(b.pos.z < -5);
-  run(b, EMPTY, 1);
+  run(b, FAR, 1);
   assert.ok(Math.hypot(b.vel.x, b.vel.z) < 1e-6);
+});
+
+test('滚完再按住方向键（不再按第二次）：按减速度降回走路速度', () => {
+  const b = ballAt(0, BALL_RADIUS, 0, 0, 0, -TUNING.maxSpeed);
+  const FAR = createWorld([], { type: 'circle', size: TUNING.boundRadius + 200 });
+  run(b, FAR, (TUNING.maxSpeed - TUNING.walkSpeed) / TUNING.friction + 0.1, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
+  const speed = Math.hypot(b.vel.x, b.vel.z);
+  assert.ok(Math.abs(speed - TUNING.walkSpeed) < 1e-6, `速度 ${speed}`);
+});
+
+test('往回按方向键：按减速度刹车到停下，而不是慢慢掉头', () => {
+  const b = ballAt(0, BALL_RADIUS, 0, 0, 0, TUNING.maxSpeed);
+  const FAR = createWorld([], { type: 'circle', size: TUNING.boundRadius + 200 });
+  run(b, FAR, TUNING.maxSpeed / TUNING.friction, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false, boost: true }));
+  assert.ok(b.vel.z <= 1e-6, `应当已经刹住：vz ${b.vel.z}`);
 });
 
 test('轻点空格是小跳，按住空格跳得更高', () => {
@@ -157,19 +193,29 @@ test('慢速贴墙不反弹，只沿墙滑行', () => {
   const events = run(b, WALL, 1, () => ({ x: 0.3, z: -0.954, jumpHeld: false, jumpPressed: false }));
   assert.equal(events.filter((e) => e.type === 'bounce').length, 0);
   assert.ok(b.pos.z > -9.5 - 1e-6, `z ${b.pos.z}`);
-  assert.ok(b.pos.x > 2, `应当沿墙滑动，x=${b.pos.x}`);
+  assert.ok(b.pos.x > 1.5, `应当沿墙滑动，x=${b.pos.x}`);
 });
 
-test('不跳会被墙挡住，起跳可以越过', () => {
+test('不跳会被墙挡住；原地起跳够不着墙顶，助跑之后起跳可以越过', () => {
   const blocked = ballAt(0, BALL_RADIUS, -4);
   run(blocked, WALL, 2, () => ({ x: 0, z: -1, jumpHeld: false, jumpPressed: false }));
   assert.ok(blocked.pos.z > -10, `blocked z ${blocked.pos.z}`);
 
-  const over = ballAt(0, BALL_RADIUS, -4);
+  // 原地起跳：水平速度从 0 开始，空中也加不快，飞不到墙那边
+  const standing = ballAt(0, BALL_RADIUS, -4);
   let pressed = false;
-  run(over, WALL, 1, () => {
-    // 跑到墙前再起跳（按位置触发，速度调大后不能按时间触发）
-    const go = over.pos.z < -4.4;
+  run(standing, WALL, 1.2, () => {
+    const input = { x: 0, z: -1, jumpHeld: true, jumpPressed: !pressed };
+    pressed = true;
+    return input;
+  });
+  assert.ok(standing.pos.z > -10, `原地起跳不该越过：z ${standing.pos.z}`);
+
+  // 助跑到 z = -5（已经走到走路速度）再起跳
+  const over = ballAt(0, BALL_RADIUS, 0);
+  pressed = false;
+  run(over, WALL, 2, () => {
+    const go = over.pos.z < -5;
     const input = { x: 0, z: -1, jumpHeld: go, jumpPressed: go && !pressed };
     if (go) pressed = true;
     return input;
@@ -299,11 +345,13 @@ test('悬空的圆柱（树叶层）可以从下方顶到：把球往下压', ()
 });
 
 test('方形房间：四面墙都出不去，撞墙会反弹', () => {
+  // 从房间中心加速到撞墙所需的时间，再多跑 0.6 秒
+  const seconds = Math.sqrt((2 * (TUNING.roomHalf - BALL_RADIUS)) / TUNING.accel) + 0.6;
   for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const b = createBall();
     let maxAbs = 0;
     let bounced = false;
-    run(b, ROOM, 2.5, () => ({ x, z, jumpHeld: false, jumpPressed: false }), (ball, evs) => {
+    run(b, ROOM, seconds, () => ({ x, z, jumpHeld: false, jumpPressed: false, boost: true }), (ball, evs) => {
       maxAbs = Math.max(maxAbs, Math.abs(ball.pos.x), Math.abs(ball.pos.z));
       if (evs.some((e) => e.type === 'bounce')) bounced = true;
     });

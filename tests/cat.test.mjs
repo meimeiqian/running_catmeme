@@ -2,8 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { Cat, CHARACTERS } from '../src/cat.js';
-import { BALL_RADIUS } from '../src/physics.js';
+import { Cat, CHARACTERS, ROLL_START, ROLL_STOP } from '../src/cat.js';
+import { BALL_RADIUS, TUNING } from '../src/physics.js';
 
 const DT = 1 / 60;
 
@@ -48,11 +48,11 @@ function footReach(cat, l) {
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 const sameQuat = (a, b) => ['x', 'y', 'z', 'w'].every((k) => near(a[k], b[k], 1e-12));
 
-test('速度不超过 10 时是走：保持直立、面朝移动方向、四肢摆动', () => {
+test('速度不超过开始滚的阈值时是走：保持直立、面朝移动方向、四肢摆动', () => {
   const cat = makeCat();
   let swing = 0;
   for (let i = 0; i < 18; i++) {
-    run(cat, DT, { vx: 6, vz: -8 }); // 速度 10，正好在上限
+    run(cat, DT, { vx: 0.6 * ROLL_START, vz: -0.8 * ROLL_START }); // 速度正好在阈值上
     swing = Math.max(swing, Math.abs(cat.limbs[0].pivot.rotation.x));
   }
   assert.equal(cat.rolling, false);
@@ -64,7 +64,7 @@ test('速度不超过 10 时是走：保持直立、面朝移动方向、四肢�
   assert.ok(swing > 0.3, `四肢应当摆动，${swing}`);
 });
 
-test('速度超过 10 时整只猫像球一样滚：转过的角度 = 路程 / 半径', () => {
+test('速度超过阈值时整只猫像球一样滚：转过的角度 = 路程 / 半径', () => {
   const cat = makeCat();
   const v = 15;
   const T = 0.15;
@@ -86,15 +86,32 @@ test('滚动方向跟着速度方向走', () => {
   assert.ok(dirOf(b, 0, 1, 0).x < -0.5);
 });
 
-test('在 10 附近不来回切换', () => {
+test('在阈值附近不来回切换', () => {
   const cat = makeCat();
-  run(cat, 0.3, { vx: 10, vz: 0 }); // 正好 10：走
+  run(cat, 0.3, { vx: ROLL_START, vz: 0 }); // 正好在上限：走
   assert.equal(cat.rolling, false);
-  run(cat, 0.3, { vx: 10.1, vz: 0 }); // 刚过 10：开始滚
+  run(cat, 0.3, { vx: ROLL_START + 0.1, vz: 0 }); // 刚过上限：开始滚
   assert.equal(cat.rolling, true);
-  run(cat, 0.3, { vx: 9.9, vz: 0 }); // 刚降回 10 以下：还在滚
+  run(cat, 0.3, { vx: ROLL_STOP + 0.1, vz: 0 }); // 降到下限以上：还在滚
   assert.equal(cat.rolling, true);
-  run(cat, 0.3, { vx: 9.7, vz: 0 }); // 再低一点：转回直立
+  run(cat, 0.3, { vx: ROLL_STOP - 0.1, vz: 0 }); // 再低一点：转回直立
+  assert.equal(cat.rolling, false);
+});
+
+test('roll 为真（再按一次方向键）：速度再低也立刻开始滚，没有走路过渡', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 0, vz: 0 });
+  cat.update(DT, { vx: 0, vz: 0, grounded: true, time: 0, roll: true });
+  assert.equal(cat.rolling, true);
+});
+
+test('roll 变回假之后：速度降到阈值以下才转回直立', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 0, vz: 20, roll: true });
+  assert.equal(cat.rolling, true);
+  run(cat, 0.2, { vx: 0, vz: ROLL_STOP + 1.5 }); // 速度还在阈值以上：继续滚
+  assert.equal(cat.rolling, true);
+  run(cat, 0.2, { vx: 0, vz: ROLL_STOP - 1.5 }); // 降到阈值以下：转回直立
   assert.equal(cat.rolling, false);
 });
 
@@ -111,15 +128,15 @@ test('滚动时耳朵、四肢、尾巴都收在球面以内，身体落到球�
   assert.ok(near(cat.model.position.y, 0, 1e-3), `lift ${cat.model.position.y}`);
 });
 
-test('刚超过 10 开始滚的那几帧，四肢也收得够快，不会穿出球面', () => {
+test('刚超过阈值开始滚的那几帧，四肢也收得够快，不会穿出球面', () => {
   const cat = makeCat();
   for (let i = 0; i < 8; i++) {
-    run(cat, DT, { vx: 0, vz: 11 });
+    run(cat, DT, { vx: 0, vz: ROLL_START + 1 });
     for (const l of cat.limbs) assert.ok(footReach(cat, l) < 1, `第 ${i + 1} 帧脚伸出球面：${footReach(cat, l)}`);
   }
 });
 
-test('速度降回 10 以下：转回直立接着走，面朝移动方向', () => {
+test('速度降回阈值以下：转回直立接着走，面朝移动方向', () => {
   const cat = makeCat();
   run(cat, 0.37, { vx: 0, vz: 15 }); // 滚了 5.55 弧度
   run(cat, 0.6, { vx: 9, vz: 0 }); // 降到 9：边走边转正
@@ -280,10 +297,20 @@ test('copyState：切换角色时把走 / 滚的状态原样接过来', () => {
   assert.ok(sameQuat(a.root.quaternion, b.root.quaternion));
 });
 
-// —— 装扮挂点：衣服挂在头顶，始终直立 ——
+// —— 装扮：挂在头顶，跟着身体一起软；滚动时收起来 ——
 
 const wearDir = (cat, x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(cat.wear.quaternion);
 const wearOffset = (cat) => cat.wear.position.clone().sub(cat.root.position);
+
+/** 装扮里的一点（以头顶为原点、帽高方向为 +Y）现在到了哪（相对球心）。 */
+function wearPoint(cat, x, y, z) {
+  return new THREE.Vector3(x, y, z)
+    .applyMatrix4(cat.wearSoft.matrix)
+    .multiplyScalar(cat.wear.scale.x)
+    .applyQuaternion(cat.wear.quaternion)
+    .add(cat.wear.position)
+    .sub(cat.root.position);
+}
 
 test('站着时挂点在头顶正中，朝上', () => {
   const cat = makeCat();
@@ -307,17 +334,63 @@ test('走路时挂点跟着朝向和身体前倾', () => {
   assert.ok(off.x * 0.6 + off.z * -0.8 > 0.05, '头顶往前倾了一点');
 });
 
-test('滚动时身体在转，挂点保持端正、贴在球顶', () => {
+test('滚动时帽子收进身体里不显示，转回直立后弹出来', () => {
   const cat = makeCat();
-  for (let i = 0; i < 40; i++) {
-    run(cat, DT, { vx: 15, vz: 0 });
-    assert.ok(wearDir(cat, 0, 1, 0).y > 0.999, `第 ${i} 帧帽子歪了：${wearDir(cat, 0, 1, 0).y}`);
-    const off = wearOffset(cat);
-    // 刚开始滚的头几帧四肢还没收完，身体还抬高着；之后稳稳贴在球顶
-    assert.ok(near(off.x, 0, 0.02) && near(off.z, 0, 0.02) && off.y > 0.99 && off.y < 1.1001, `第 ${i} 帧偏移 ${off.x}, ${off.y}, ${off.z}`);
-  }
+  cat.setOutfit(new THREE.Group());
+  run(cat, 0.5, { vx: 0, vz: 0 }); // 换装的弹跳结束
+  assert.equal(cat.wearSoft.visible, true);
+  assert.ok(near(cat.wear.scale.x, 1, 1e-3));
+  // 刚超过阈值的头几帧：很快收干净
+  for (let i = 0; i < 6; i++) run(cat, DT, { vx: 0, vz: ROLL_START + 1 });
   assert.equal(cat.rolling, true);
-  assert.ok(near(wearOffset(cat).y, 1, 1e-3), `收完之后贴在球顶：${wearOffset(cat).y}`);
+  assert.equal(cat.wearSoft.visible, false, '开始滚 0.1 秒内就收起来');
+  run(cat, 0.3, { vx: 15, vz: 0 });
+  assert.equal(cat.wearSoft.visible, false);
+  assert.ok(cat.wear.scale.x < 1e-3, `缩到没有：${cat.wear.scale.x}`);
+  // 降回阈值以下：转回直立，帽子弹出来
+  run(cat, 0.6, { vx: 0, vz: 0 });
+  assert.equal(cat.rolling, false);
+  assert.equal(cat.wearSoft.visible, true);
+  assert.ok(near(cat.wear.scale.x, 1, 0.01), `回到正常大小：${cat.wear.scale.x}`);
+});
+
+test('落地压扁时帽子跟着身体一起压扁，帽口跟着鼓出去', () => {
+  const cat = makeCat();
+  cat.update(DT, { vx: 0, vz: 0, grounded: true, time: 0 });
+  const top = 1 + cat.model.position.y;
+  assert.ok(near(wearPoint(cat, 0, 0.5, 0).y, top + 0.5), '没压扁时帽高不变');
+  cat.squash(0, 1, 0, 0.3);
+  cat.update(0, { vx: 0, vz: 0, grounded: true, time: 0 });
+  assert.ok(near(wearPoint(cat, 0, 0.5, 0).y, -1 + 0.7 * (top + 1 + 0.5), 1e-6), `帽高也压到 0.7 倍：${wearPoint(cat, 0, 0.5, 0).y}`);
+  assert.ok(near(wearPoint(cat, 0.3, 0, 0).x, 0.3 / Math.sqrt(0.7), 1e-6), '帽口水平方向跟着鼓出');
+});
+
+test('帽尖滞后摆动：加速时往后偏，匀速后回正，停下时往前甩', () => {
+  const cat = makeCat();
+  run(cat, 0.3, { vx: 0, vz: 0 });
+  // 朝 +Z 按游戏里的加速度起步：帽尖应当往 -Z 偏
+  let minZ = 0;
+  for (let i = 0; i < 60; i++) {
+    cat.update(DT, { vx: 0, vz: Math.min(8, TUNING.accel * (i + 1) * DT), grounded: true, time: i * DT });
+    minZ = Math.min(minZ, cat.swayZ);
+  }
+  assert.ok(minZ < -0.1, `起步时帽尖往后偏：${minZ}`);
+  const fwd = wearDir(cat, 0, 0, 1);
+  const base = wearPoint(cat, 0, 0, 0);
+  const along = wearPoint(cat, 0, 1, 0).sub(base).dot(fwd);
+  assert.ok(near(along, cat.swayZ, 1e-6), `帽高 1 处沿着帽子自己的前后方向偏了这么多：${along}`);
+  assert.ok(near(wearPoint(cat, 0.3, 0, 0).sub(base).dot(fwd), 0, 1e-6), '帽口不动');
+  run(cat, 1.5, { vx: 0, vz: 8 });
+  assert.ok(near(cat.swayZ, 0, 0.01), `匀速后回正：${cat.swayZ}`);
+  // 突然停下（游戏里的减速度）：帽尖往前甩
+  let maxZ = 0;
+  for (let i = 0; i < 30; i++) {
+    cat.update(DT, { vx: 0, vz: Math.max(0, 8 - TUNING.friction * (i + 1) * DT), grounded: true, time: i * DT });
+    maxZ = Math.max(maxZ, cat.swayZ);
+  }
+  assert.ok(maxZ > 0.05, `停下时往前甩：${maxZ}`);
+  run(cat, 1.5, { vx: 0, vz: 0 });
+  assert.ok(near(cat.swayZ, 0, 0.01), '最后停稳');
 });
 
 test('落地压扁时挂点跟着头顶降下去', () => {
@@ -333,7 +406,7 @@ test('setOutfit：穿上、脱下，换装时弹一下再回到正常大小', ()
   const hat = new THREE.Group();
   cat.setOutfit(hat);
   assert.equal(cat.outfit, hat);
-  assert.equal(hat.parent, cat.wear);
+  assert.equal(hat.parent, cat.wearSoft);
   assert.ok(near(cat.wear.scale.x, 0.6), '刚换上时缩着');
   let maxScale = 0;
   for (let i = 0; i < 60; i++) {

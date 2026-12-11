@@ -131,7 +131,7 @@ test('随机乱跑：不会陷进任何障碍物，也不会跑出房间', () =>
     for (let i = 0; i < 20 * 240; i++) {
       if (i % 120 === 0) {
         const a = rnd() * Math.PI * 2;
-        input = { x: Math.cos(a), z: Math.sin(a), jumpHeld: rnd() < 0.5, jumpPressed: rnd() < 0.5 };
+        input = { x: Math.cos(a), z: Math.sin(a), jumpHeld: rnd() < 0.5, jumpPressed: rnd() < 0.5, boost: rnd() < 0.5 };
       }
       stepBall(b, input, DT, world, []);
       input.jumpPressed = false;
