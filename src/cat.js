@@ -32,11 +32,11 @@ function smoothstep(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
-function loadImage(url) {
+export function loadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('猫脸贴图加载失败'));
+    img.onerror = () => reject(new Error('贴图加载失败'));
     img.src = url;
   });
 }
@@ -355,6 +355,7 @@ const _ml = new THREE.Matrix4();
 const _rot = new THREE.Matrix4();
 const _rotT = new THREE.Matrix4();
 const _c = new THREE.Vector3();
+const _v = new THREE.Vector3();
 
 /** 从 from 转到 to，t 可以大于 1（过冲）；three 自带的 slerp 会把 t 截断在 [0, 1]。 */
 function slerpTo(out, from, to, t) {
@@ -524,6 +525,14 @@ export class Cat {
     this.id = LOOKS[id] ? id : DEFAULT_LOOK;
     this.root = new THREE.Group(); // 位于碰撞球心，随朝向转动
     this.root.rotation.order = 'YXZ';
+    // 装扮的挂点：始终直立（只跟朝向和走路时的前倾走，不跟着球滚），位置在头顶
+    this.wear = new THREE.Group();
+    this.outfit = null;
+    this.wearLean = 0;
+    this.pop = 1; // 换装时弹一下：1 = 正常大小
+    this.popV = 0;
+    this.deformWorld = new THREE.Matrix4(); // 形变（世界空间），用来算头顶被压到哪
+    this.deformShift = new THREE.Vector3();
     this.deform = new THREE.Group(); // 挤压 / 拉伸，矩阵手动写入
     this.deform.matrixAutoUpdate = false;
     this.root.add(this.deform);
@@ -650,6 +659,27 @@ export class Cat {
     this.tuckV = 0;
     this.applyTuck();
     this.applyDeform();
+    this.applyWear();
+  }
+
+  /** 穿上 / 脱下装扮（obj 为 null 就是脱下）。衣服挂在 this.wear 上。 */
+  setOutfit(obj) {
+    if (this.outfit) this.wear.remove(this.outfit);
+    this.outfit = obj || null;
+    if (this.outfit) this.wear.add(this.outfit);
+    this.pop = 0.6;
+    this.popV = 0;
+    this.applyWear();
+  }
+
+  /** 摆放装扮挂点：位置在（直立时的）头顶，朝向跟着猫的朝向。 */
+  applyWear() {
+    // 先按"直立 + 前倾"算出头顶在哪，再套上形变（落地压扁时帽子跟着降下去）
+    _tq.setFromAxisAngle(_y, this.facing).multiply(_lq.setFromAxisAngle(_x, this.wearLean));
+    _v.set(0, 1 + this.model.position.y, 0).applyQuaternion(_tq).applyMatrix4(this.deformWorld).add(this.deformShift);
+    this.wear.position.copy(this.root.position).add(_v);
+    this.wear.quaternion.copy(_tq);
+    this.wear.scale.setScalar(this.pop);
   }
 
   /** 回到初始的直立姿态（面朝 +Z）。 */
@@ -665,8 +695,10 @@ export class Cat {
     this.phase = 0;
     this.air = 0;
     this.root.quaternion.copy(this.q);
+    this.wearLean = 0;
     this.applyTuck();
     this.applyDeform();
+    this.applyWear();
   }
 
   setFacing(yaw) {
@@ -687,9 +719,13 @@ export class Cat {
     this.phase = other.phase;
     this.air = other.air;
     this.axis.copy(other.axis);
+    this.wearLean = other.wearLean;
+    this.pop = other.pop;
+    this.popV = other.popV;
     this.root.quaternion.copy(this.q);
     this.applyTuck();
     this.applyDeform();
+    this.applyWear();
   }
 
   /** 以世界空间法线 (nx, ny, nz) 为轴做一次挤压（起跳 / 落地 / 撞墙）。 */
@@ -760,6 +796,8 @@ export class Cat {
     const cz = -n.z;
     _c.set(cx - (e[0] * cx + e[4] * cy + e[8] * cz), cy - (e[1] * cx + e[5] * cy + e[9] * cz), cz - (e[2] * cx + e[6] * cy + e[10] * cz));
     // root 自己在滚，所以再换算到 root 的局部坐标：M_l = Rᵀ M R，t_l = Rᵀ t
+    this.deformWorld.copy(_mw);
+    this.deformShift.copy(_c);
     _rot.makeRotationFromQuaternion(this.root.quaternion);
     _rotT.copy(_rot).transpose();
     _ml.multiplyMatrices(_rotT, _mw).multiply(_rot);
@@ -810,6 +848,18 @@ export class Cat {
     this.s = Math.min(0.45, Math.max(-0.35, this.s));
     this.applyDeform();
 
+    // 换装时弹一下（约 0.1 秒，带一点过冲）
+    left = dt;
+    while (left > 1e-6) {
+      const h = Math.min(left, 1 / 120);
+      this.popV += (1400 * (1 - this.pop) - 40 * this.popV) * h;
+      this.pop += this.popV * h;
+      left -= h;
+    }
+    // 装扮挂点：滚动时帽子保持端正；走路时跟着身体前倾（平滑过渡）
+    const leanTarget = this.rolling ? 0 : LEAN * Math.min(1, speedH / ROLL_START) * (grounded ? 1 : 0.5);
+    this.wearLean += (leanTarget - this.wearLean) * (1 - Math.exp(-dt * 12));
+
     // —— 耳朵 / 四肢 / 尾巴：滚动时收进身体，一回到"走"就弹出来 ——
     if (this.rolling) {
       // 收起：快而稳，不回弹
@@ -842,5 +892,7 @@ export class Cat {
     // 尾巴轻摆，跑起来摆得更快
     this.tail.rotation.y = Math.sin(time * 2.2) * 0.22 + Math.sin(time * 9) * 0.1 * run;
     this.tail.rotation.x = -0.12 * run + this.air * 0.25;
+
+    this.applyWear(); // 放在最后：要用到收起之后的四肢 / 耳朵位置
   }
 }

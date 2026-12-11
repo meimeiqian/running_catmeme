@@ -22,6 +22,28 @@
   #top { top: 16px; left: 18px; display: flex; gap: 8px; align-items: center; }
   #top .name { color: #4a5361; font-weight: 600; }
   #speed { color: #3d4654; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #top #outfit-btn { pointer-events: auto; font: inherit; color: #4a5361; cursor: pointer; }
+  #top #outfit-btn:hover, #top #outfit-btn.on { background: #fff; border-color: #cfd5dd; }
+  /* 装扮面板：系列标签 + 衣服网格 */
+  #outfit-panel {
+    top: 58px; left: 18px; width: 328px; max-width: calc(100% - 36px); box-sizing: border-box;
+    pointer-events: auto; padding: 10px 12px 12px; border-radius: 14px;
+    background: rgba(255, 255, 255, .94); border: 1px solid #e7eaee; box-shadow: 0 6px 24px rgba(20, 30, 50, .12);
+  }
+  #outfit-panel[hidden] { display: none; }
+  #outfit-panel .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  #outfit-panel .title { color: #4a5361; font-weight: 600; }
+  #outfit-panel .seg { background: #f3f5f7; border-color: #e7eaee; box-shadow: none; }
+  #outfit-items { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; max-height: 52vh; overflow-y: auto; }
+  #outfit-items .tile {
+    font: inherit; color: #7b8492; cursor: pointer; padding: 4px 2px 5px; border-radius: 10px;
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    background: #fff; border: 1px solid #e7eaee;
+  }
+  #outfit-items .tile:hover { color: #4a5361; border-color: #cfd5dd; }
+  #outfit-items .tile.on { color: #4a5361; border-color: #4a5361; box-shadow: 0 0 0 1px #4a5361 inset; }
+  #outfit-items .tile img { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; pointer-events: none; }
+  #outfit-items .tile span { font-size: 12px; line-height: 1.2; white-space: nowrap; }
   #scenes { top: 16px; right: 18px; display: flex; gap: 8px; align-items: center; pointer-events: auto; }
   .seg { display: inline-flex; gap: 2px; padding: 3px; pointer-events: auto; }
   .seg button { font: inherit; color: #7b8492; cursor: pointer; border: 0; background: none; border-radius: 999px; padding: 4px 11px; }
@@ -51,6 +73,15 @@
   <div class="pill name">猫 meme 球</div>
   <div class="pill">速度 <span id="speed">0.0</span></div>
   <div id="cat-list" class="pill seg" role="group" aria-label="角色"></div>
+  <button id="outfit-btn" class="pill" type="button" aria-haspopup="true" aria-expanded="false" title="给当前角色换装扮">装扮</button>
+</div>
+
+<div id="outfit-panel" class="hud" hidden>
+  <div class="head">
+    <span class="title">装扮 · <span id="outfit-cat"></span></span>
+    <div id="outfit-series" class="seg" role="group" aria-label="系列"></div>
+  </div>
+  <div id="outfit-items" role="group" aria-label="衣服"></div>
 </div>
 
 <div id="lock-tip" class="hud pill">点击画面，用鼠标控制视角（Esc 释放）</div>

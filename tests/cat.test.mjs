@@ -279,3 +279,70 @@ test('copyState：切换角色时把走 / 滚的状态原样接过来', () => {
   run(b, DT, { vx: 15, vz: 3 });
   assert.ok(sameQuat(a.root.quaternion, b.root.quaternion));
 });
+
+// —— 装扮挂点：衣服挂在头顶，始终直立 ——
+
+const wearDir = (cat, x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(cat.wear.quaternion);
+const wearOffset = (cat) => cat.wear.position.clone().sub(cat.root.position);
+
+test('站着时挂点在头顶正中，朝上', () => {
+  const cat = makeCat();
+  cat.root.position.set(3, 1, -2);
+  cat.update(DT, { vx: 0, vz: 0, grounded: true, time: 0 });
+  const off = wearOffset(cat);
+  assert.ok(near(off.x, 0) && near(off.z, 0) && near(off.y, 1 + cat.model.position.y), `偏移 ${off.x}, ${off.y}, ${off.z}`);
+  assert.ok(near(wearDir(cat, 0, 1, 0).y, 1));
+  assert.ok(near(cat.wear.position.x, 3) && near(cat.wear.position.z, -2), '跟着球走');
+});
+
+test('走路时挂点跟着朝向和身体前倾', () => {
+  const cat = makeCat();
+  run(cat, 0.5, { vx: 6, vz: -8 }); // 速度 10：走
+  const up = wearDir(cat, 0, 1, 0);
+  const fwd = wearDir(cat, 0, 0, 1);
+  assert.ok(up.y > 0.99 && up.y < 1, `略微前倾：${up.y}`);
+  assert.ok(fwd.x * 0.6 + fwd.z * -0.8 > 0.99, `朝向移动方向：${fwd.x}, ${fwd.z}`);
+  const off = wearOffset(cat);
+  assert.ok(off.length() > 1.09 && off.length() < 1.11, `离球心约 1.1：${off.length()}`);
+  assert.ok(off.x * 0.6 + off.z * -0.8 > 0.05, '头顶往前倾了一点');
+});
+
+test('滚动时身体在转，挂点保持端正、贴在球顶', () => {
+  const cat = makeCat();
+  for (let i = 0; i < 40; i++) {
+    run(cat, DT, { vx: 15, vz: 0 });
+    assert.ok(wearDir(cat, 0, 1, 0).y > 0.999, `第 ${i} 帧帽子歪了：${wearDir(cat, 0, 1, 0).y}`);
+    const off = wearOffset(cat);
+    // 刚开始滚的头几帧四肢还没收完，身体还抬高着；之后稳稳贴在球顶
+    assert.ok(near(off.x, 0, 0.02) && near(off.z, 0, 0.02) && off.y > 0.99 && off.y < 1.1001, `第 ${i} 帧偏移 ${off.x}, ${off.y}, ${off.z}`);
+  }
+  assert.equal(cat.rolling, true);
+  assert.ok(near(wearOffset(cat).y, 1, 1e-3), `收完之后贴在球顶：${wearOffset(cat).y}`);
+});
+
+test('落地压扁时挂点跟着头顶降下去', () => {
+  const cat = makeCat();
+  cat.squash(0, 1, 0, 0.3);
+  cat.update(0, { vx: 0, vz: 0, grounded: true, time: 0 });
+  const top = 1 + cat.model.position.y;
+  assert.ok(near(wearOffset(cat).y, -1 + 0.7 * (top + 1), 1e-6), `头顶 ${wearOffset(cat).y}`);
+});
+
+test('setOutfit：穿上、脱下，换装时弹一下再回到正常大小', () => {
+  const cat = makeCat();
+  const hat = new THREE.Group();
+  cat.setOutfit(hat);
+  assert.equal(cat.outfit, hat);
+  assert.equal(hat.parent, cat.wear);
+  assert.ok(near(cat.wear.scale.x, 0.6), '刚换上时缩着');
+  let maxScale = 0;
+  for (let i = 0; i < 60; i++) {
+    cat.update(DT, { vx: 0, vz: 0, grounded: true, time: i * DT });
+    maxScale = Math.max(maxScale, cat.wear.scale.x);
+  }
+  assert.ok(maxScale > 1.02 && maxScale < 1.25, `过冲 ${maxScale}`);
+  assert.ok(near(cat.wear.scale.x, 1, 1e-3), `最后回到 1：${cat.wear.scale.x}`);
+  cat.setOutfit(null);
+  assert.equal(cat.outfit, null);
+  assert.equal(hat.parent, null);
+});

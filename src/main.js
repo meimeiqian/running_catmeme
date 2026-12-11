@@ -2,13 +2,44 @@
 // WASD 移动（相对当前视角）、鼠标转视角、空格跳跃、黄色拖尾、障碍反弹。
 // 场景（圣诞房间、白色原野）可以在右上角切换，或者按数字键。
 // 角色（原版、妙脆角）可以在左上角切换，或者按 C。
+// 装扮（圣诞帽等）点左上角的「装扮」按钮选；所有角色共用一套衣服，每个角色各自记自己穿的那件。
 import * as THREE from 'three';
 import { BALL_RADIUS, createBall, stepBall, castCameraRay, obstacleDistance } from './physics.js';
-import { Cat, CHARACTERS, bakeBodyTexture, loadCatFace } from './cat.js';
+import { Cat, CHARACTERS, bakeBodyTexture, loadImage } from './cat.js';
+import { OUTFIT_SERIES, findOutfit, buildOutfit } from './outfit.js';
 import { Trail, Sparks, makeGlowTexture } from './trail.js';
 import { SCENES, DEFAULT_SCENE } from './scene/index.js';
 import catFaceUrl from '../assets/cat-face.png';
 import bugleFaceUrl from '../assets/cat-bugle.png';
+import hat01 from '../assets/hats/xmas-01.png';
+import hat02 from '../assets/hats/xmas-02.png';
+import hat03 from '../assets/hats/xmas-03.png';
+import hat04 from '../assets/hats/xmas-04.png';
+import hat05 from '../assets/hats/xmas-05.png';
+import hat06 from '../assets/hats/xmas-06.png';
+import hat07 from '../assets/hats/xmas-07.png';
+import hat08 from '../assets/hats/xmas-08.png';
+import hat09 from '../assets/hats/xmas-09.png';
+import hat10 from '../assets/hats/xmas-10.png';
+import hat11 from '../assets/hats/xmas-11.png';
+import hat12 from '../assets/hats/xmas-12.png';
+
+// 衣服 id → 贴图地址（面板里的缩略图也用它）
+const outfitImages = {
+  'xmas-01': hat01,
+  'xmas-02': hat02,
+  'xmas-03': hat03,
+  'xmas-04': hat04,
+  'xmas-05': hat05,
+  'xmas-06': hat06,
+  'xmas-07': hat07,
+  'xmas-08': hat08,
+  'xmas-09': hat09,
+  'xmas-10': hat10,
+  'xmas-11': hat11,
+  'xmas-12': hat12,
+};
+const outfitTextures = new Map(); // 衣服 id → THREE.Texture
 
 const STEP = 1 / 240;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -31,6 +62,11 @@ const failEl = document.getElementById('fail');
 const sceneList = document.getElementById('scene-list');
 const catList = document.getElementById('cat-list');
 const rerollBtn = document.getElementById('reroll');
+const outfitBtn = document.getElementById('outfit-btn');
+const outfitPanel = document.getElementById('outfit-panel');
+const outfitCatEl = document.getElementById('outfit-cat');
+const outfitSeriesEl = document.getElementById('outfit-series');
+const outfitItemsEl = document.getElementById('outfit-items');
 
 let renderer;
 try {
@@ -114,9 +150,13 @@ function setCharacter(id) {
   const next = cats.get(def.id);
   if (!next || next === cat) return;
   const prev = cat;
-  if (prev) prev.root.visible = false;
+  if (prev) {
+    prev.root.visible = false;
+    prev.wear.visible = false;
+  }
   cat = next;
   cat.root.visible = true;
+  cat.wear.visible = true;
   // 姿态原样接过来（走到一半、滚到一半都不打断），再弹一下表示换了角色
   if (prev) {
     cat.copyState(prev);
@@ -126,14 +166,104 @@ function setCharacter(id) {
     cat.reset();
   }
   for (const b of catButtons) b.classList.toggle('on', b.dataset.cat === def.id);
+  refreshOutfitPanel();
   writeHash();
 }
 
-/** 把场景和角色记在网址的 # 后面（#场景/角色），刷新后还在。 */
+// —— 装扮：所有角色共用一套衣服，每个角色各自记自己穿的是哪件（null = 原皮肤） ——
+const outfitChoice = new Map(); // 角色 id → 衣服 id
+const worn = new Map(); // "角色 id/衣服 id" → 衣服模型（同一件衣服每个角色各一份，换回来时不用重建）
+let outfitSeriesId = OUTFIT_SERIES[0].id;
+
+/** 给当前角色穿上某件衣服（id 为空或不存在就是脱下，回到原皮肤）。 */
+function setOutfit(id) {
+  if (!cat) return;
+  const found = findOutfit(id);
+  const item = found ? found.item : null;
+  outfitChoice.set(cat.id, item ? item.id : null);
+  if (!item) {
+    cat.setOutfit(null);
+  } else {
+    const key = `${cat.id}/${item.id}`;
+    let obj = worn.get(key);
+    if (!obj) {
+      obj = buildOutfit(item, { map: outfitTextures.get(item.id) });
+      worn.set(key, obj);
+    }
+    cat.setOutfit(obj);
+  }
+  refreshOutfitPanel();
+  writeHash();
+}
+
+/** 面板里的系列标签（只有一系列时就一个标签，以后可以加更多系列）。 */
+function buildOutfitPanel() {
+  outfitSeriesEl.textContent = '';
+  for (const series of OUTFIT_SERIES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = series.name;
+    b.dataset.series = series.id;
+    b.addEventListener('click', () => {
+      outfitSeriesId = series.id;
+      refreshOutfitPanel();
+      b.blur();
+    });
+    outfitSeriesEl.appendChild(b);
+  }
+  refreshOutfitPanel();
+}
+
+/** 按当前角色、当前系列重画面板：原皮肤 + 该系列的全部衣服。 */
+function refreshOutfitPanel() {
+  const chosen = cat ? outfitChoice.get(cat.id) : null;
+  const def = CHARACTERS.find((c) => cat && c.id === cat.id);
+  outfitCatEl.textContent = def ? def.name : '';
+  for (const b of outfitSeriesEl.children) b.classList.toggle('on', b.dataset.series === outfitSeriesId);
+  const series = OUTFIT_SERIES.find((s) => s.id === outfitSeriesId) || OUTFIT_SERIES[0];
+  outfitItemsEl.textContent = '';
+  const tile = (id, name) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tile';
+    b.dataset.outfit = id || '';
+    b.title = name;
+    if (id && outfitImages[id]) {
+      const img = document.createElement('img');
+      img.src = outfitImages[id];
+      img.alt = '';
+      b.appendChild(img);
+    }
+    const label = document.createElement('span');
+    label.textContent = name;
+    b.appendChild(label);
+    b.classList.toggle('on', (id || null) === (chosen || null));
+    b.addEventListener('click', () => {
+      setOutfit(id);
+      b.blur();
+    });
+    outfitItemsEl.appendChild(b);
+  };
+  tile(null, '原皮肤');
+  for (const item of series.items) tile(item.id, item.name);
+}
+
+function setOutfitPanelOpen(open) {
+  outfitPanel.hidden = !open;
+  outfitBtn.setAttribute('aria-expanded', String(open));
+  outfitBtn.classList.toggle('on', open);
+}
+outfitBtn.addEventListener('click', () => {
+  setOutfitPanelOpen(outfitPanel.hidden);
+  outfitBtn.blur(); // 不留焦点：否则之后按空格跳跃会再次触发这个按钮
+});
+
+/** 把场景、角色和当前角色穿的衣服记在网址的 # 后面（#场景/角色/衣服），刷新后还在。 */
 function writeHash() {
   if (!current) return;
+  const outfit = cat ? outfitChoice.get(cat.id) : null;
   try {
-    window.history.replaceState(null, '', `#${current.id}/${cat ? cat.id : CHARACTERS[0].id}`);
+    window.history.replaceState(null, '', `#${current.id}/${cat ? cat.id : CHARACTERS[0].id}${outfit ? `/${outfit}` : ''}`);
   } catch {
     /* 个别环境下不允许改地址栏，忽略 */
   }
@@ -220,6 +350,7 @@ window.addEventListener('keydown', (e) => {
     if (def) setScene(def.id);
   }
   if (e.code === 'KeyR') reroll();
+  if (e.code === 'Escape') setOutfitPanelOpen(false);
   if (e.code === 'KeyC') {
     const i = CHARACTERS.findIndex((c) => cat && c.id === cat.id);
     setCharacter(CHARACTERS[(i + 1) % CHARACTERS.length].id);
@@ -256,6 +387,7 @@ let locked = false;
 let dragging = false;
 canvas.addEventListener('mousedown', () => {
   dragging = true;
+  setOutfitPanelOpen(false); // 点画面就收起装扮面板
 });
 window.addEventListener('mouseup', () => {
   dragging = false;
@@ -485,23 +617,31 @@ function frame(now) {
 async function init() {
   const faces = { classic: catFaceUrl, bugle: bugleFaceUrl };
   const images = {};
-  await Promise.all(
-    CHARACTERS.map(async (def) => {
-      images[def.id] = await loadCatFace(faces[def.id]);
+  await Promise.all([
+    ...CHARACTERS.map(async (def) => {
+      images[def.id] = await loadImage(faces[def.id]);
     }),
-  );
+    ...Object.entries(outfitImages).map(async ([id, url]) => {
+      const tex = new THREE.Texture(await loadImage(url));
+      tex.colorSpace = THREE.SRGBColorSpace;
+      outfitTextures.set(id, tex);
+    }),
+  ]);
   const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   for (const def of CHARACTERS) {
     const bodyTex = bakeBodyTexture(images[def.id], def.id);
     bodyTex.anisotropy = aniso;
     const c = new Cat(bodyTex, def.id);
     c.root.visible = false;
-    scene.add(c.root);
+    c.wear.visible = false;
+    scene.add(c.root, c.wear);
     cats.set(def.id, c);
   }
-  // 网址的 # 后面是 #场景/角色，两段都可以省略
-  const [sceneId, catId] = window.location.hash.slice(1).split('/');
+  buildOutfitPanel();
+  // 网址的 # 后面是 #场景/角色/衣服，三段都可以省略
+  const [sceneId, catId, outfitId] = window.location.hash.slice(1).split('/');
   setCharacter(catId || CHARACTERS[0].id);
+  setOutfit(outfitId || null);
   setScene(sceneId || DEFAULT_SCENE);
   // 调试 / 自动化测试用：paused 时由 tick(dt, n) 逐帧推进，不依赖浏览器的动画帧率
   debug.tick = (dt, n = 1) => {
@@ -521,6 +661,7 @@ async function init() {
     debug,
     setScene,
     setCharacter,
+    setOutfit,
     reroll,
     get world() {
       return current.world;
@@ -539,6 +680,9 @@ async function init() {
     },
     get cat() {
       return cat;
+    },
+    get outfit() {
+      return cat ? outfitChoice.get(cat.id) : null;
     },
     get cats() {
       return cats;
