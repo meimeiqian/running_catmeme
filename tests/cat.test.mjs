@@ -2,13 +2,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { Cat } from '../src/cat.js';
+import { Cat, CHARACTERS } from '../src/cat.js';
 import { BALL_RADIUS } from '../src/physics.js';
 
 const DT = 1 / 60;
 
-function makeCat() {
-  return new Cat(new THREE.Texture());
+// 妙脆角耳朵的贴图用 canvas 画，Node 里没有 DOM：给一个只接受调用、不做事的假 canvas
+const fakeCtx = new Proxy(
+  {},
+  {
+    get: (_, key) => (key === 'createLinearGradient' ? () => ({ addColorStop() {} }) : key === 'createPattern' ? () => ({}) : () => {}),
+    set: () => true,
+  },
+);
+globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => fakeCtx }) };
+
+function makeCat(id) {
+  return new Cat(new THREE.Texture(), id);
 }
 
 /** 以固定水平速度推进若干秒（默认落地），并把移动方向告诉猫。 */
@@ -36,6 +46,7 @@ function footReach(cat, l) {
 }
 
 const near = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
+const sameQuat = (a, b) => ['x', 'y', 'z', 'w'].every((k) => near(a[k], b[k], 1e-12));
 
 test('速度不超过 10 时是走：保持直立、面朝移动方向、四肢摆动', () => {
   const cat = makeCat();
@@ -190,4 +201,81 @@ test('reset 回到初始直立姿态', () => {
   assert.equal(cat.rolling, false);
   assert.ok(dirOf(cat, 0, 1, 0).y > 1 - 1e-9);
   assert.ok(near(cat.limbs[0].pivot.scale.x, 1));
+});
+
+// —— 角色：身体和运动完全一样，区别只在外观 ——
+
+test('角色列表：原版和妙脆角；不认识的 id 用原版', () => {
+  assert.deepEqual(
+    CHARACTERS.map((c) => c.id),
+    ['classic', 'bugle'],
+  );
+  assert.equal(makeCat().id, 'classic');
+  assert.equal(makeCat('bugle').id, 'bugle');
+  assert.equal(makeCat('nope').id, 'classic');
+});
+
+test('妙脆角角色的走 / 滚 / 挤压与原版逐帧一致', () => {
+  const a = makeCat();
+  const b = makeCat('bugle');
+  const steps = [
+    { vx: 6, vz: -8, grounded: true }, // 走
+    { vx: 0, vz: 15, grounded: true }, // 滚
+    { vx: 9, vz: 0, grounded: false }, // 空中转正
+    { vx: 0, vz: 0, grounded: true }, // 站住
+  ];
+  for (let i = 0; i < 400; i++) {
+    const st = steps[Math.floor(i / 100)];
+    for (const cat of [a, b]) {
+      if (Math.hypot(st.vx, st.vz) > 0.8) cat.setFacing(Math.atan2(st.vx, st.vz));
+      cat.update(DT, { ...st, time: i * DT });
+    }
+    if (i === 150) {
+      a.squash(1, 0, 0, 0.3); // 同一帧撞墙
+      b.squash(1, 0, 0, 0.3);
+    }
+    assert.ok(sameQuat(a.root.quaternion, b.root.quaternion), `第 ${i} 帧姿态不同`);
+    assert.equal(a.rolling, b.rolling);
+    assert.ok(near(a.tuck, b.tuck) && near(a.s, b.s) && near(a.phase, b.phase));
+    for (let k = 0; k < 4; k++) {
+      assert.ok(near(a.limbs[k].pivot.rotation.x, b.limbs[k].pivot.rotation.x));
+      assert.ok(near(a.limbs[k].pivot.position.y, b.limbs[k].pivot.position.y));
+    }
+  }
+});
+
+test('妙脆角耳朵：滚动时收在球面以内，停下后弹出来', () => {
+  const cat = makeCat('bugle');
+  assert.equal(cat.ears.length, 2);
+  // 耳朵网格上离耳朵根部最远的点（按网格自身的缩放算）
+  const reachOf = (g) => {
+    const m = g.children[0];
+    const pos = m.geometry.getAttribute('position');
+    let max = 0;
+    for (let i = 0; i < pos.count; i++) {
+      max = Math.max(max, Math.hypot(pos.getX(i) * m.scale.x, pos.getY(i) * m.scale.y, pos.getZ(i) * m.scale.z));
+    }
+    return max * g.scale.x;
+  };
+  run(cat, 0.3, { vx: 15, vz: 0 });
+  for (const g of cat.ears) {
+    assert.ok(g.scale.x < 0.4, `缩放 ${g.scale.x}`);
+    assert.ok(g.position.length() + reachOf(g) < 1, `伸出球面：${g.position.length() + reachOf(g)}`);
+  }
+  run(cat, 0.6, { vx: 0, vz: 0 });
+  assert.ok(near(cat.ears[0].scale.x, 1, 0.01));
+});
+
+test('copyState：切换角色时把走 / 滚的状态原样接过来', () => {
+  const a = makeCat();
+  const b = makeCat('bugle');
+  run(a, 0.2, { vx: 15, vz: 3 });
+  b.copyState(a);
+  assert.equal(b.rolling, true);
+  assert.ok(near(b.tuck, a.tuck) && near(b.facing, a.facing));
+  assert.ok(sameQuat(b.root.quaternion, a.root.quaternion));
+  // 接过来之后，两只猫继续按同样的输入走，姿态仍然一样
+  run(a, DT, { vx: 15, vz: 3 });
+  run(b, DT, { vx: 15, vz: 3 });
+  assert.ok(sameQuat(a.root.quaternion, b.root.quaternion));
 });

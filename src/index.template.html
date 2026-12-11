@@ -23,14 +23,13 @@
   #top .name { color: #4a5361; font-weight: 600; }
   #speed { color: #3d4654; font-weight: 600; font-variant-numeric: tabular-nums; }
   #scenes { top: 16px; right: 18px; display: flex; gap: 8px; align-items: center; pointer-events: auto; }
-  #scenes button { font: inherit; color: #7b8492; cursor: pointer; border: 0; background: none; border-radius: 999px; }
-  #scenes button:hover { color: #4a5361; }
-  #scene-list { display: inline-flex; gap: 2px; padding: 3px; }
-  #scene-list button { padding: 4px 11px; }
-  #scene-list button.on { background: #4a5361; color: #fff; }
+  .seg { display: inline-flex; gap: 2px; padding: 3px; pointer-events: auto; }
+  .seg button { font: inherit; color: #7b8492; cursor: pointer; border: 0; background: none; border-radius: 999px; padding: 4px 11px; }
+  .seg button:hover { color: #4a5361; }
+  .seg button.on { background: #4a5361; color: #fff; }
   #scenes #reroll { padding: 6px 12px; border: 1px solid #e7eaee; background: rgba(255, 255, 255, .88); box-shadow: 0 1px 4px rgba(20, 30, 50, .05); }
   #scenes #reroll[hidden] { display: none; }
-  #hint { left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; }
+  #hint { left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; align-items: center; width: max-content; max-width: calc(100% - 36px); }
   #hint span { display: inline-flex; align-items: center; gap: 4px; }
   kbd {
     display: inline-block; min-width: 12px; padding: 1px 6px; border-radius: 5px; text-align: center;
@@ -51,13 +50,14 @@
 <div id="top" class="hud">
   <div class="pill name">猫 meme 球</div>
   <div class="pill">速度 <span id="speed">0.0</span></div>
+  <div id="cat-list" class="pill seg" role="group" aria-label="角色"></div>
 </div>
 
 <div id="lock-tip" class="hud pill">点击画面，用鼠标控制视角（Esc 释放）</div>
 
 <div id="scenes" class="hud">
   <button id="reroll" type="button" title="换一批随机障碍（R）">换一批</button>
-  <div id="scene-list" class="pill" role="group" aria-label="场景"></div>
+  <div id="scene-list" class="pill seg" role="group" aria-label="场景"></div>
 </div>
 
 <div id="hint" class="hud pill">
@@ -66,6 +66,7 @@
   <span><kbd>空格</kbd> 跳跃（按住跳得更高）</span>
   <span>滚轮 缩放</span>
   <span><kbd>1</kbd><kbd>2</kbd> 切换场景</span>
+  <span><kbd>C</kbd> 切换角色</span>
 </div>
 
 <div id="fail" hidden></div>

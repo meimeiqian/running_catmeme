@@ -1,12 +1,14 @@
 // 猫 meme 球：3D 小场景。
 // WASD 移动（相对当前视角）、鼠标转视角、空格跳跃、黄色拖尾、障碍反弹。
 // 场景（圣诞房间、白色原野）可以在右上角切换，或者按数字键。
+// 角色（原版、妙脆角）可以在左上角切换，或者按 C。
 import * as THREE from 'three';
 import { BALL_RADIUS, createBall, stepBall, castCameraRay, obstacleDistance } from './physics.js';
-import { Cat, bakeBodyTexture, loadCatFace } from './cat.js';
+import { Cat, CHARACTERS, bakeBodyTexture, loadCatFace } from './cat.js';
 import { Trail, Sparks, makeGlowTexture } from './trail.js';
 import { SCENES, DEFAULT_SCENE } from './scene/index.js';
 import catFaceUrl from '../assets/cat-face.png';
+import bugleFaceUrl from '../assets/cat-bugle.png';
 
 const STEP = 1 / 240;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -27,6 +29,7 @@ const speedEl = document.getElementById('speed');
 const lockTip = document.getElementById('lock-tip');
 const failEl = document.getElementById('fail');
 const sceneList = document.getElementById('scene-list');
+const catList = document.getElementById('cat-list');
 const rerollBtn = document.getElementById('reroll');
 
 let renderer;
@@ -87,7 +90,54 @@ const ball = createBall();
 const input = { x: 0, z: 0, jumpHeld: false, jumpPressed: false };
 const events = [];
 let facing = 0; // 猫的朝向（0 = 面向 +Z，也就是初始相机方向）
-let cat = null;
+const cats = new Map(); // 角色实例：加载时全部建好，切换时只切 visible
+let cat = null; // 当前角色
+
+// —— 角色切换 ——
+const catButtons = CHARACTERS.map((def) => {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = def.name;
+  b.title = '按 C 切换角色';
+  b.dataset.cat = def.id;
+  b.addEventListener('click', () => {
+    setCharacter(def.id);
+    b.blur(); // 不留焦点：否则之后按空格跳跃会再次触发这个按钮
+  });
+  catList.appendChild(b);
+  return b;
+});
+
+/** 切换到某个角色（id 不存在时用第一个）。身体和运动完全一样，只换外观。 */
+function setCharacter(id) {
+  const def = CHARACTERS.find((c) => c.id === id) || CHARACTERS[0];
+  const next = cats.get(def.id);
+  if (!next || next === cat) return;
+  const prev = cat;
+  if (prev) prev.root.visible = false;
+  cat = next;
+  cat.root.visible = true;
+  // 姿态原样接过来（走到一半、滚到一半都不打断），再弹一下表示换了角色
+  if (prev) {
+    cat.copyState(prev);
+    cat.setFacing(facing);
+    cat.squash(0, 1, 0, -0.2);
+  } else {
+    cat.reset();
+  }
+  for (const b of catButtons) b.classList.toggle('on', b.dataset.cat === def.id);
+  writeHash();
+}
+
+/** 把场景和角色记在网址的 # 后面（#场景/角色），刷新后还在。 */
+function writeHash() {
+  if (!current) return;
+  try {
+    window.history.replaceState(null, '', `#${current.id}/${cat ? cat.id : CHARACTERS[0].id}`);
+  } catch {
+    /* 个别环境下不允许改地址栏，忽略 */
+  }
+}
 
 // —— 场景切换 ——
 const sceneButtons = SCENES.map((def, i) => {
@@ -147,12 +197,7 @@ function setScene(id) {
   resetBall();
   for (const b of sceneButtons) b.classList.toggle('on', b.dataset.scene === inst.id);
   rerollBtn.hidden = typeof inst.reseed !== 'function';
-  // 记在网址的 # 后面，刷新后还在这个场景
-  try {
-    window.history.replaceState(null, '', `#${inst.id}`);
-  } catch {
-    /* 个别环境下不允许改地址栏，忽略 */
-  }
+  writeHash();
 }
 
 /** 换一批随机障碍（只有支持 reseed 的场景才有这个按钮）。 */
@@ -175,6 +220,10 @@ window.addEventListener('keydown', (e) => {
     if (def) setScene(def.id);
   }
   if (e.code === 'KeyR') reroll();
+  if (e.code === 'KeyC') {
+    const i = CHARACTERS.findIndex((c) => cat && c.id === cat.id);
+    setCharacter(CHARACTERS[(i + 1) % CHARACTERS.length].id);
+  }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
@@ -434,12 +483,26 @@ function frame(now) {
 }
 
 async function init() {
-  const face = await loadCatFace(catFaceUrl);
-  const bodyTex = bakeBodyTexture(face);
-  bodyTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  cat = new Cat(bodyTex);
-  scene.add(cat.root);
-  setScene(window.location.hash.slice(1) || DEFAULT_SCENE);
+  const faces = { classic: catFaceUrl, bugle: bugleFaceUrl };
+  const images = {};
+  await Promise.all(
+    CHARACTERS.map(async (def) => {
+      images[def.id] = await loadCatFace(faces[def.id]);
+    }),
+  );
+  const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  for (const def of CHARACTERS) {
+    const bodyTex = bakeBodyTexture(images[def.id], def.id);
+    bodyTex.anisotropy = aniso;
+    const c = new Cat(bodyTex, def.id);
+    c.root.visible = false;
+    scene.add(c.root);
+    cats.set(def.id, c);
+  }
+  // 网址的 # 后面是 #场景/角色，两段都可以省略
+  const [sceneId, catId] = window.location.hash.slice(1).split('/');
+  setCharacter(catId || CHARACTERS[0].id);
+  setScene(sceneId || DEFAULT_SCENE);
   // 调试 / 自动化测试用：paused 时由 tick(dt, n) 逐帧推进，不依赖浏览器的动画帧率
   debug.tick = (dt, n = 1) => {
     for (let i = 0; i < n; i++) advance(dt);
@@ -457,6 +520,7 @@ async function init() {
     input,
     debug,
     setScene,
+    setCharacter,
     reroll,
     get world() {
       return current.world;
@@ -475,6 +539,9 @@ async function init() {
     },
     get cat() {
       return cat;
+    },
+    get cats() {
+      return cats;
     },
     get facing() {
       return facing;

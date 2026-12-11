@@ -1,21 +1,11 @@
 // 球形猫：球体身体（参考图正面投影贴图）+ 立体耳朵 / 四肢 / 尾巴。
 // 身体贴图在加载时烘焙：正面用参考图的猫脸，背面用同色系底色加虎斑条纹。
 // 速度 0–10 时直立着走（四肢摆动），超过 10 整只猫像球一样滚动（耳朵、四肢、尾巴收进身体）。
+// 角色（原版 / 妙脆角）共用同一套身体和运动，区别只在脸、毛色和耳朵，见下面的 LOOKS。
 import * as THREE from 'three';
 import { BALL_RADIUS } from './physics.js';
 
-// 贴图源（480×448，由参考图超分得到）里的定位：球面上的点 (x, y) 对应图中 (cx + x·k, cy − y·k) 像素
-const FACE = { cx: 248, cy: 192, k: 148 };
 const SRC_SCALE = 2;
-
-const BODY_COLOR = [184, 163, 140]; // 身体底色（取自贴图源的身体）
-const PATCH_COLOR = [168, 146, 120]; // 头顶/后背斑块色
-const STRIPE_COLOR = [142, 119, 97]; // 后背的虎斑条纹：滚动时从任何角度都看得出在转
-const STRIPES = [-0.85, -0.3, 0.25, 0.8]; // 条纹位置：从尾到头沿后背的弧度（0 = 正后方）
-const STRIPE_HALF = 0.105; // 条纹半宽（弧度）
-const EAR_COLOR = 0x95826a;
-const INNER_EAR_COLOR = 0x6a5646;
-const OUTLINE_COLOR = 0x5a4636;
 const BODY_LIFT = 0.1; // 身体中心比碰撞球心高一点，让脚露在球体下面
 
 // —— 走 / 滚 ——
@@ -26,12 +16,16 @@ const LEAN = 0.1; // 走的时候身体前倾的最大角度（弧度）
 const TUCK_SCALE = 0.3; // 滚动时耳朵 / 四肢 / 尾巴缩到这么小（藏进身体里）
 const TUCK_PULL = 0.55; // 同时向球心收
 
-// 背面斑块：[方向 x, y, z, 角半径, 边缘柔度]
-const PATCHES = [
-  [0.0, 0.78, -0.62, 0.95, 0.3],
-  [-0.78, 0.2, -0.6, 0.46, 0.2],
-  [0.6, -0.2, -0.78, 0.4, 0.2],
-];
+const STRIPES = [-0.85, -0.3, 0.25, 0.8]; // 条纹位置：从尾到头沿后背的弧度（0 = 正后方）
+const STRIPE_HALF = 0.105; // 条纹半宽（弧度）
+const EAR_COLOR = 0x95826a;
+const INNER_EAR_COLOR = 0x6a5646;
+const BUGLE_RIDGES = 12; // 妙脆角表面的棱数
+const BUGLE_RIDGE = 0.06; // 棱的起伏（占半径的比例）
+
+// 妙脆角原图里，圆头的圆心与半径（像素）：被妙脆角盖住的头顶按这个圆补全
+const BUGLE_HEAD = { x: 206.5, y: 249, r: 137 };
+
 
 function smoothstep(e0, e1, x) {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
@@ -47,10 +41,10 @@ function loadImage(url) {
   });
 }
 
-function patchWeight(sx, sy, sz) {
+function patchWeight(sx, sy, sz, patches) {
   const n = 0.1 * Math.sin(sx * 6.1 + 1.7) * Math.sin(sy * 5.3 + 0.4) + 0.05 * Math.sin(sz * 9 + sx * 4);
   let w = 0;
-  for (const p of PATCHES) {
+  for (const p of patches) {
     const l = Math.hypot(p[0], p[1], p[2]);
     const dot = (sx * p[0] + sy * p[1] + sz * p[2]) / l;
     const ang = Math.acos(Math.min(1, Math.max(-1, dot)));
@@ -73,7 +67,9 @@ function stripeWeight(sx, sy, sz) {
   return w * back;
 }
 
-// 在放大后的贴图源上把嘴描深一点（超分后嘴线仍然很淡）
+// —— 贴图源的预处理（在放大 SRC_SCALE 倍的 canvas 上做）——
+
+// 原版：在贴图源上把嘴描深一点（超分后嘴线仍然很淡）
 function drawMouth(ctx) {
   ctx.save();
   ctx.scale(SRC_SCALE, SRC_SCALE);
@@ -92,8 +88,150 @@ function drawMouth(ctx) {
   ctx.restore();
 }
 
+/**
+ * 妙脆角：原图里猫头顶的妙脆角是贴在图上的，这里把它抹掉（耳朵由 3D 模型来做）。
+ * 被它盖住的头顶用旁边的毛色一圈圈往里补；圆头之外的部分补成透明。
+ */
+function prepareBugleFace(ctx, w, h) {
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const n = w * h;
+  // 1) 妙脆角（橙色）和它外面一圈发白的边
+  const cover = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    if (d[i * 4] > 150 && d[i * 4] - d[i * 4 + 2] > 60) cover[i] = 1;
+  }
+  for (let pass = 0; pass < 4 * SRC_SCALE; pass++) {
+    const add = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (cover[i]) continue;
+        if ((x > 0 && cover[i - 1]) || (x < w - 1 && cover[i + 1]) || (y > 0 && cover[i - w]) || (y < h - 1 && cover[i + w])) add.push(i);
+      }
+    }
+    for (const i of add) cover[i] = 1;
+  }
+  // 2) 圆头以内被盖住的部分：从边界往里填
+  const cx = BUGLE_HEAD.x * SRC_SCALE;
+  const cy = BUGLE_HEAD.y * SRC_SCALE;
+  const r2 = (BUGLE_HEAD.r * SRC_SCALE) ** 2;
+  const inside = (i) => {
+    const dx = (i % w) - cx;
+    const dy = ((i / w) | 0) - cy;
+    return dx * dx + dy * dy <= r2;
+  };
+  const colored = new Uint8Array(n); // 已经有颜色的像素
+  const queued = new Uint8Array(n); // 已经排进队列的像素（每个像素只排一次）
+  const queue = [];
+  const around = (i) => {
+    const x = i % w;
+    const out = [];
+    if (x > 0) out.push(i - 1);
+    if (x < w - 1) out.push(i + 1);
+    if (i >= w) out.push(i - w);
+    if (i < n - w) out.push(i + w);
+    return out;
+  };
+  const enqueue = (i) => {
+    if (queued[i] || !inside(i)) return;
+    queued[i] = 1;
+    queue.push(i);
+  };
+  for (let i = 0; i < n; i++) {
+    if (!cover[i]) {
+      colored[i] = 1;
+    } else if (inside(i)) {
+      // 紧挨着没被盖住的像素：填色的起点
+      const x = i % w;
+      const y = (i / w) | 0;
+      const open = (x > 0 && !cover[i - 1]) || (x < w - 1 && !cover[i + 1]) || (y > 0 && !cover[i - w]) || (y < h - 1 && !cover[i + w]);
+      if (open) enqueue(i);
+    }
+  }
+  for (let head = 0; head < queue.length; head++) {
+    const i = queue[head];
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    let c = 0;
+    for (const j of around(i)) {
+      if (!colored[j]) continue;
+      r += d[j * 4];
+      g += d[j * 4 + 1];
+      b += d[j * 4 + 2];
+      c++;
+    }
+    if (!c) continue;
+    d[i * 4] = r / c;
+    d[i * 4 + 1] = g / c;
+    d[i * 4 + 2] = b / c;
+    d[i * 4 + 3] = 255;
+    colored[i] = 1;
+    for (const j of around(i)) enqueue(j);
+  }
+  // 3) 圆头之外被盖住的部分：透明
+  for (let i = 0; i < n; i++) if (!colored[i]) d[i * 4 + 3] = 0;
+  ctx.putImageData(img, 0, 0);
+}
+
+// —— 角色外观 ——
+// 身体和运动完全一样，区别只在脸（贴图源、投影位置）、毛色和耳朵。
+//   face     球面上的点 (x, y) 对应贴图源里 (cx + x·k, cy − y·k) 像素
+//   fade     靠近轮廓时贴图淡出到底色的范围（按球面点的 z 分量），避免正面与背面在轮廓线上出现接缝
+//   bright   灯光下贴图会偏暗，整体提亮到这个倍数
+//   body / patch / stripe   身体底色、头顶与后背的斑块色、后背的虎斑条纹色（RGB 0–255）
+//   patches  背面斑块：[方向 x, y, z, 角半径, 边缘柔度]
+//   outline  描边颜色
+//   ears     'cat' 原版的猫耳，'bugle' 妙脆角
+//   prepare  贴图源预处理（放大 SRC_SCALE 倍之后调用）
+const LOOKS = {
+  classic: {
+    face: { cx: 248, cy: 192, k: 148 },
+    fade: [0.02, 0.32],
+    bright: 1.28,
+    body: [184, 163, 140],
+    patch: [168, 146, 120],
+    stripe: [142, 119, 97],
+    patches: [
+      [0.0, 0.78, -0.62, 0.95, 0.3],
+      [-0.78, 0.2, -0.6, 0.46, 0.2],
+      [0.6, -0.2, -0.78, 0.4, 0.2],
+    ],
+    outline: 0x5a4636,
+    ears: 'cat',
+    prepare: drawMouth,
+  },
+  bugle: {
+    face: { cx: 207, cy: 245, k: 136 },
+    // 参考图的头顶就是轮廓线，边缘那一圈深色被球面拉长后像拖影：让它早点淡出到底色
+    fade: [0.1, 0.46],
+    bright: 1.2,
+    body: [240, 234, 228], // 白色的身体
+    patch: [150, 132, 104], // 头顶和后背的灰褐色
+    stripe: [128, 112, 86],
+    patches: [
+      [0.0, 0.62, -0.78, 1.2, 0.35],
+      [-0.8, 0.42, -0.42, 0.5, 0.25],
+      [0.8, 0.42, -0.42, 0.5, 0.25],
+    ],
+    outline: 0x4a3b2e,
+    ears: 'bugle',
+    prepare: prepareBugleFace,
+  },
+};
+
+const DEFAULT_LOOK = 'classic';
+
+/** 网页里可以切换的角色（顺序即界面上的顺序）。 */
+export const CHARACTERS = [
+  { id: 'classic', name: '原版' },
+  { id: 'bugle', name: '妙脆角' },
+];
+
 /** 把参考图投影到球面，生成整圈贴图（等距柱状投影，2048×1024）。 */
-export function bakeBodyTexture(img) {
+export function bakeBodyTexture(img, id = DEFAULT_LOOK) {
+  const look = LOOKS[id] || LOOKS[DEFAULT_LOOK];
   const sw = img.width * SRC_SCALE;
   const sh = img.height * SRC_SCALE;
   const src = document.createElement('canvas');
@@ -103,7 +241,7 @@ export function bakeBodyTexture(img) {
   sctx.imageSmoothingEnabled = true;
   sctx.imageSmoothingQuality = 'high';
   sctx.drawImage(img, 0, 0, sw, sh);
-  drawMouth(sctx);
+  look.prepare(sctx, sw, sh);
   const sd = sctx.getImageData(0, 0, sw, sh).data;
 
   const W = 2048;
@@ -138,40 +276,41 @@ export function bakeBodyTexture(img) {
       // three.js 球体 UV：u=0.25 对应 +Z（正面），行 0 对应球顶
       const sx = -cosP[i] * st;
       const sz = sinP[i] * st;
-      let r = BODY_COLOR[0];
-      let g = BODY_COLOR[1];
-      let b = BODY_COLOR[2];
-      const pw = patchWeight(sx, sy, sz);
+      let r = look.body[0];
+      let g = look.body[1];
+      let b = look.body[2];
+      const pw = patchWeight(sx, sy, sz, look.patches);
       if (pw > 0) {
-        r += (PATCH_COLOR[0] - r) * pw;
-        g += (PATCH_COLOR[1] - g) * pw;
-        b += (PATCH_COLOR[2] - b) * pw;
+        r += (look.patch[0] - r) * pw;
+        g += (look.patch[1] - g) * pw;
+        b += (look.patch[2] - b) * pw;
       }
       const stripe = stripeWeight(sx, sy, sz);
       if (stripe > 0) {
-        r += (STRIPE_COLOR[0] - r) * stripe;
-        g += (STRIPE_COLOR[1] - g) * stripe;
-        b += (STRIPE_COLOR[2] - b) * stripe;
+        r += (look.stripe[0] - r) * stripe;
+        g += (look.stripe[1] - g) * stripe;
+        b += (look.stripe[2] - b) * stripe;
       }
       if (sz > 0) {
-        const u = (FACE.cx + sx * FACE.k) * SRC_SCALE;
-        const v = (FACE.cy - sy * FACE.k) * SRC_SCALE;
+        const u = (look.face.cx + sx * look.face.k) * SRC_SCALE;
+        const v = (look.face.cy - sy * look.face.k) * SRC_SCALE;
         if (u >= 0 && u < sw - 1 && v >= 0 && v < sh - 1) {
           const x0 = u | 0;
           const y0 = v | 0;
           const fx = u - x0;
           const fy = v - y0;
           const p = (y0 * sw + x0) * 4;
+          const q = p + sw * 4; // 下一行的同一个像素
           const w00 = (1 - fx) * (1 - fy);
           const w10 = fx * (1 - fy);
           const w01 = (1 - fx) * fy;
           const w11 = fx * fy;
-          const a = (sd[p + 3] * w00 + sd[p + 7] * w10 + sd[p + 11] * w01 + sd[p + 15] * w11) / 255;
-          const fr = sd[p] * w00 + sd[p + 4] * w10 + sd[p + 8] * w01 + sd[p + 12] * w11;
-          const fg = sd[p + 1] * w00 + sd[p + 5] * w10 + sd[p + 9] * w01 + sd[p + 13] * w11;
-          const fb = sd[p + 2] * w00 + sd[p + 6] * w10 + sd[p + 10] * w01 + sd[p + 14] * w11;
+          const a = (sd[p + 3] * w00 + sd[p + 7] * w10 + sd[q + 3] * w01 + sd[q + 7] * w11) / 255;
+          const fr = sd[p] * w00 + sd[p + 4] * w10 + sd[q] * w01 + sd[q + 4] * w11;
+          const fg = sd[p + 1] * w00 + sd[p + 5] * w10 + sd[q + 1] * w01 + sd[q + 5] * w11;
+          const fb = sd[p + 2] * w00 + sd[p + 6] * w10 + sd[q + 2] * w01 + sd[q + 6] * w11;
           // 靠近轮廓处淡出到底色，避免正面与背面在轮廓线上出现接缝
-          const k = a * smoothstep(0.02, 0.32, sz);
+          const k = a * smoothstep(look.fade[0], look.fade[1], sz);
           r += (fr - r) * k;
           g += (fg - g) * k;
           b += (fb - b) * k;
@@ -230,10 +369,159 @@ function slerpTo(out, from, to, t) {
   out.setFromAxisAngle(_axis, 2 * Math.atan2(sin, _d.w) * t).multiply(from);
 }
 
-const BRIGHT = 1.28; // 灯光下贴图会偏暗，整体提亮到接近参考图
+// —— 妙脆角耳朵 ——
+
+/** 带棱的圆锥：沿长度方向 BUGLE_RIDGES 条棱，棱峰落在 u = m / BUGLE_RIDGES。 */
+function createBugleGeometry() {
+  const SEG = 96;
+  const profile = new THREE.SplineCurve([
+    new THREE.Vector2(0.0, 0.0),
+    new THREE.Vector2(0.34, 0.0),
+    new THREE.Vector2(0.37, 0.05),
+    new THREE.Vector2(0.35, 0.16),
+    new THREE.Vector2(0.29, 0.36),
+    new THREE.Vector2(0.2, 0.58),
+    new THREE.Vector2(0.11, 0.78),
+    new THREE.Vector2(0.045, 0.9),
+    new THREE.Vector2(0.0, 0.95),
+  ]).getPoints(28);
+  const rings = profile.length;
+  const count = (SEG + 1) * rings;
+  const pos = new Float32Array(count * 3);
+  const nor = new Float32Array(count * 3);
+  const uv = new Float32Array(count * 2);
+  const at = (i, j) => (i * rings + j) * 3;
+  for (let i = 0; i <= SEG; i++) {
+    const th = (i / SEG) * Math.PI * 2;
+    const ridge = 1 + BUGLE_RIDGE * Math.cos(BUGLE_RIDGES * th);
+    for (let j = 0; j < rings; j++) {
+      const r = Math.max(0, profile[j].x) * ridge;
+      const k = at(i, j);
+      pos[k] = r * Math.cos(th);
+      pos[k + 1] = profile[j].y;
+      pos[k + 2] = r * Math.sin(th);
+      uv[(i * rings + j) * 2] = i / SEG;
+      uv[(i * rings + j) * 2 + 1] = j / (rings - 1);
+    }
+  }
+  // 法线：沿剖面和绕轴两个方向做差分；绕轴方向首尾相接，接缝两侧的法线一致
+  for (let i = 0; i <= SEG; i++) {
+    const i0 = (i - 1 + SEG) % SEG;
+    const i1 = (i + 1) % SEG;
+    for (let j = 0; j < rings; j++) {
+      const j0 = Math.max(0, j - 1);
+      const j1 = Math.min(rings - 1, j + 1);
+      const a = at(i, j1);
+      const b = at(i, j0);
+      const c = at(i1, j);
+      const d = at(i0, j);
+      const ax = pos[a] - pos[b]; // 剖面方向
+      const ay = pos[a + 1] - pos[b + 1];
+      const az = pos[a + 2] - pos[b + 2];
+      const bx = pos[c] - pos[d]; // 绕轴方向
+      const by = pos[c + 1] - pos[d + 1];
+      const bz = pos[c + 2] - pos[d + 2];
+      let nx = ay * bz - az * by;
+      let ny = az * bx - ax * bz;
+      let nz = ax * by - ay * bx;
+      const len = Math.hypot(nx, ny, nz);
+      const k = at(i, j);
+      if (len < 1e-9) {
+        // 尖和底心：绕轴方向没有长度
+        nx = 0;
+        ny = j === 0 ? -1 : 1;
+        nz = 0;
+      } else {
+        nx /= len;
+        ny /= len;
+        nz /= len;
+      }
+      nor[k] = nx;
+      nor[k + 1] = ny;
+      nor[k + 2] = nz;
+    }
+  }
+  const index = [];
+  for (let i = 0; i < SEG; i++) {
+    for (let j = 0; j < rings - 1; j++) {
+      const A = i * rings + j;
+      const B = (i + 1) * rings + j;
+      const C = (i + 1) * rings + j + 1;
+      const D = i * rings + j + 1;
+      index.push(A, C, B, A, D, C);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setIndex(index);
+  return geo;
+}
+
+/** 妙脆角贴图：底深尖亮的橙色渐变，棱峰有高光、棱间有暗槽，再加一点烘焙斑点。u 绕一圈，v 从底到尖。 */
+function createBugleTexture() {
+  const S = 288; // 一条棱正好 24 像素
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createLinearGradient(0, S, 0, 0); // 画布底部 = 底，顶部 = 尖
+  g.addColorStop(0, '#dc8a12');
+  g.addColorStop(0.5, '#f2a51c');
+  g.addColorStop(1, '#fbc23e');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  // 棱：亮线在棱峰（u = m / BUGLE_RIDGES），暗槽在两条棱之间
+  const period = S / BUGLE_RIDGES;
+  const band = document.createElement('canvas');
+  band.width = period;
+  band.height = 1;
+  const bctx = band.getContext('2d');
+  const bg = bctx.createLinearGradient(0, 0, period, 0);
+  bg.addColorStop(0, 'rgba(255, 232, 150, 0.35)');
+  bg.addColorStop(0.2, 'rgba(255, 232, 150, 0)');
+  bg.addColorStop(0.36, 'rgba(150, 78, 6, 0)');
+  bg.addColorStop(0.5, 'rgba(150, 78, 6, 0.38)');
+  bg.addColorStop(0.64, 'rgba(150, 78, 6, 0)');
+  bg.addColorStop(0.8, 'rgba(255, 232, 150, 0)');
+  bg.addColorStop(1, 'rgba(255, 232, 150, 0.35)');
+  bctx.fillStyle = bg;
+  bctx.fillRect(0, 0, period, 1);
+  ctx.fillStyle = ctx.createPattern(band, 'repeat');
+  ctx.fillRect(0, 0, S, S);
+  // 斑点：固定种子，每次构建出来的都一样
+  let seed = 20251211;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let n = 0; n < 90; n++) {
+    const x = rnd() * S;
+    const y = rnd() * S;
+    const r = 1.5 + rnd() * 3.5;
+    const alpha = 0.12 + rnd() * 0.16;
+    ctx.fillStyle = rnd() < 0.6 ? `rgba(176, 96, 10, ${alpha})` : `rgba(255, 226, 150, ${alpha})`;
+    for (const dx of [-S, 0, S]) {
+      ctx.beginPath();
+      ctx.arc(x + dx, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
 
 export class Cat {
-  constructor(bodyTexture) {
+  /**
+   * @param {THREE.Texture} bodyTexture bakeBodyTexture 烘焙出来的身体贴图
+   * @param {string} [id] 角色 id（见 CHARACTERS），默认原版
+   */
+  constructor(bodyTexture, id = DEFAULT_LOOK) {
+    const look = LOOKS[id] || LOOKS[DEFAULT_LOOK];
+    this.id = LOOKS[id] ? id : DEFAULT_LOOK;
     this.root = new THREE.Group(); // 位于碰撞球心，随朝向转动
     this.root.rotation.order = 'YXZ';
     this.deform = new THREE.Group(); // 挤压 / 拉伸，矩阵手动写入
@@ -243,10 +531,8 @@ export class Cat {
     this.model.position.y = BODY_LIFT;
     this.deform.add(this.model);
 
-    const fur = new THREE.MeshStandardMaterial({ color: srgb(BODY_COLOR).multiplyScalar(BRIGHT), roughness: 0.95, metalness: 0 });
-    const earMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(EAR_COLOR).multiplyScalar(BRIGHT), roughness: 0.95, metalness: 0 });
-    const innerEarMat = new THREE.MeshStandardMaterial({ color: INNER_EAR_COLOR, roughness: 0.95, metalness: 0 });
-    const outlineMat = new THREE.MeshBasicMaterial({ color: OUTLINE_COLOR, side: THREE.BackSide });
+    const fur = new THREE.MeshStandardMaterial({ color: srgb(look.body).multiplyScalar(look.bright), roughness: 0.95, metalness: 0 });
+    const outlineMat = new THREE.MeshBasicMaterial({ color: look.outline, side: THREE.BackSide });
     const addOutline = (mesh, sx, sy, sz) => {
       const o = new THREE.Mesh(mesh.geometry, outlineMat);
       o.scale.set(sx, sy, sz);
@@ -261,37 +547,58 @@ export class Cat {
     // —— 身体：圆润的球，贴图里是猫脸 ——
     const body = mesh(
       new THREE.SphereGeometry(1, 72, 48),
-      new THREE.MeshStandardMaterial({ map: bodyTexture, color: new THREE.Color(BRIGHT, BRIGHT, BRIGHT), roughness: 0.95, metalness: 0 }),
+      new THREE.MeshStandardMaterial({ map: bodyTexture, color: new THREE.Color(look.bright, look.bright, look.bright), roughness: 0.95, metalness: 0 }),
     );
     addOutline(body, 1.024, 1.024, 1.024);
     this.model.add(body);
 
-    // —— 耳朵：圆角锥形，压扁后斜插在头顶两侧 ——
-    const earProfile = new THREE.SplineCurve([
-      new THREE.Vector2(0.0, 0.0),
-      new THREE.Vector2(0.27, 0.0),
-      new THREE.Vector2(0.34, 0.09),
-      new THREE.Vector2(0.29, 0.24),
-      new THREE.Vector2(0.19, 0.42),
-      new THREE.Vector2(0.09, 0.56),
-      new THREE.Vector2(0.0, 0.62),
-    ]).getPoints(18);
-    const earGeo = new THREE.LatheGeometry(earProfile, 28);
     this.ears = [];
-    for (const side of [-1, 1]) {
-      const g = new THREE.Group();
-      g.position.set(0.62 * side, 0.76, 0.14).normalize().multiplyScalar(0.84);
-      g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0.52 * side, 0.85, 0.1).normalize());
-      const ear = mesh(earGeo, earMat);
-      ear.scale.set(1, 1, 0.62);
-      addOutline(ear, 1.13, 1.06, 1.13);
-      const inner = mesh(earGeo, innerEarMat);
-      inner.scale.set(0.6, 0.68, 0.42);
-      inner.position.set(0, 0.05, 0.11);
-      g.add(ear, inner);
-      g.userData.base = g.position.clone();
-      this.model.add(g);
-      this.ears.push(g);
+    if (look.ears === 'bugle') {
+      // —— 妙脆角耳朵：两只带棱的橙色圆锥，斜插在头顶两侧 ——
+      const bugleGeo = createBugleGeometry();
+      const bugleMat = new THREE.MeshStandardMaterial({ map: createBugleTexture(), roughness: 0.7, metalness: 0 });
+      for (const side of [-1, 1]) {
+        const g = new THREE.Group();
+        // 底部埋进头顶（整个底圈都在球面以内），露出来的部分约 0.9 个头半径
+        g.position.set(0.6 * side, 0.8, 0.15).normalize().multiplyScalar(0.76);
+        g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0.7 * side, 0.71, 0.12).normalize());
+        const ear = mesh(bugleGeo, bugleMat);
+        ear.scale.set(1.2, 1.2, 1.08);
+        addOutline(ear, 1.08, 1.035, 1.08);
+        g.add(ear);
+        g.userData.base = g.position.clone();
+        this.model.add(g);
+        this.ears.push(g);
+      }
+    } else {
+      // —— 耳朵：圆角锥形，压扁后斜插在头顶两侧 ——
+      const earMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(EAR_COLOR).multiplyScalar(look.bright), roughness: 0.95, metalness: 0 });
+      const innerEarMat = new THREE.MeshStandardMaterial({ color: INNER_EAR_COLOR, roughness: 0.95, metalness: 0 });
+      const earProfile = new THREE.SplineCurve([
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.27, 0.0),
+        new THREE.Vector2(0.34, 0.09),
+        new THREE.Vector2(0.29, 0.24),
+        new THREE.Vector2(0.19, 0.42),
+        new THREE.Vector2(0.09, 0.56),
+        new THREE.Vector2(0.0, 0.62),
+      ]).getPoints(18);
+      const earGeo = new THREE.LatheGeometry(earProfile, 28);
+      for (const side of [-1, 1]) {
+        const g = new THREE.Group();
+        g.position.set(0.62 * side, 0.76, 0.14).normalize().multiplyScalar(0.84);
+        g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0.52 * side, 0.85, 0.1).normalize());
+        const ear = mesh(earGeo, earMat);
+        ear.scale.set(1, 1, 0.62);
+        addOutline(ear, 1.13, 1.06, 1.13);
+        const inner = mesh(earGeo, innerEarMat);
+        inner.scale.set(0.6, 0.68, 0.42);
+        inner.position.set(0, 0.05, 0.11);
+        g.add(ear, inner);
+        g.userData.base = g.position.clone();
+        this.model.add(g);
+        this.ears.push(g);
+      }
     }
 
     // —— 四肢：短粗的胶囊，脚底刚好贴地 ——
@@ -364,6 +671,25 @@ export class Cat {
 
   setFacing(yaw) {
     this.facing = yaw;
+  }
+
+  /** 把另一只猫的姿态原样搬过来：切换角色时，走 / 滚 / 挤压的状态保持连续。 */
+  copyState(other) {
+    this.q.copy(other.q);
+    this.facing = other.facing;
+    this.rolling = other.rolling;
+    this.recover = other.recover;
+    this.from.copy(other.from);
+    this.tuck = other.tuck;
+    this.tuckV = other.tuckV;
+    this.s = other.s;
+    this.sv = other.sv;
+    this.phase = other.phase;
+    this.air = other.air;
+    this.axis.copy(other.axis);
+    this.root.quaternion.copy(this.q);
+    this.applyTuck();
+    this.applyDeform();
   }
 
   /** 以世界空间法线 (nx, ny, nz) 为轴做一次挤压（起跳 / 落地 / 撞墙）。 */
