@@ -2,16 +2,28 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>猫 meme 球</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+  :root {
+    /* 安全区（刘海 / 挖孔 / 手势条）。竖着拿手机时界面整体转 90°（html.rot），四个方向要跟着换 */
+    --sl: env(safe-area-inset-left, 0px);
+    --sr: env(safe-area-inset-right, 0px);
+    --st: env(safe-area-inset-top, 0px);
+    --sb: env(safe-area-inset-bottom, 0px);
+  }
+  html.rot { --sl: env(safe-area-inset-top, 0px); --sr: env(safe-area-inset-bottom, 0px); --st: env(safe-area-inset-right, 0px); --sb: env(safe-area-inset-left, 0px); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; overscroll-behavior: none; }
   body {
     font: 13px/1.4 -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     color: #7b8492;
     -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
   }
-  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; outline: none; }
+  #app { position: fixed; inset: 0; }
+  /* 竖着拿手机：整个界面顺时针转 90°，手机横过来看正好是横屏 */
+  html.rot #app { inset: auto; left: 100vw; top: 0; width: 100vh; height: 100vw; transform-origin: 0 0; transform: rotate(90deg); }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; outline: none; touch-action: none; }
   #stage:active { cursor: grabbing; }
   .hud { position: fixed; pointer-events: none; }
   .pill {
@@ -67,47 +79,97 @@
     color: #6b7280; font-size: 15px; background: #fff;
   }
   #fail[hidden] { display: none; }
+
+  /* —— 触控（手机横屏）：左下摇杆、右下跳跃按钮；启用触控界面（html.touch）后才显示 —— */
+  /* 注意：按 id 写，不能用 .touch——<html> 自己就带着 touch 这个类名 */
+  #stick, #jump, #hint-touch { display: none; }
+  html.touch #stick, html.touch #hint-touch { display: block; }
+  #stick {
+    position: fixed; left: calc(24px + var(--sl)); bottom: calc(24px + var(--sb));
+    width: 140px; height: 140px; border-radius: 50%; box-sizing: border-box;
+    background: rgba(255, 255, 255, .5); border: 1px solid rgba(74, 83, 97, .16);
+    box-shadow: 0 2px 10px rgba(20, 30, 50, .08); touch-action: none;
+  }
+  #stick::after { content: ''; position: absolute; inset: 3px; border-radius: 50%; border: 3px solid transparent; transition: border-color .12s; }
+  #stick.roll::after { border-color: rgba(255, 190, 0, .9); } /* 推到外圈：开始滚 */
+  #stick-knob {
+    position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%;
+    background: rgba(74, 83, 97, .72); box-shadow: 0 2px 8px rgba(20, 30, 50, .22); pointer-events: none;
+  }
+  #stick.on #stick-knob { background: rgba(74, 83, 97, .92); }
+  html.touch #jump {
+    display: flex; align-items: center; justify-content: center; padding: 0;
+    position: fixed; right: calc(30px + var(--sr)); bottom: calc(30px + var(--sb));
+    width: 96px; height: 96px; border-radius: 50%; box-sizing: border-box;
+    font: 600 22px/1 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; color: #4a5361;
+    background: rgba(255, 255, 255, .6); border: 1px solid rgba(74, 83, 97, .16);
+    box-shadow: 0 2px 10px rgba(20, 30, 50, .08); touch-action: none; cursor: pointer;
+  }
+  html.touch #jump.on { background: rgba(74, 83, 97, .86); color: #fff; }
+  #hint-touch {
+    left: 50%; bottom: calc(14px + var(--sb)); transform: translateX(-50%);
+    width: max-content; max-width: calc(100% - 400px); white-space: normal; text-align: center;
+    animation: hint-fade .6s 9s forwards;
+  }
+  @keyframes hint-fade { to { opacity: 0; } }
+  /* 触控时：角色 / 装扮按钮挪到左上角（把左下角让给摇杆），键盘提示换成触控提示 */
+  html.touch #top { top: calc(10px + var(--st)); left: calc(12px + var(--sl)); }
+  html.touch #scenes { top: calc(10px + var(--st)); right: calc(12px + var(--sr)); }
+  html.touch #bottom { display: contents; }
+  html.touch #hint, html.touch #lock-tip { display: none; }
+  html.touch #pick { position: fixed; left: calc(12px + var(--sl)); top: calc(50px + var(--st)); }
+  html.touch #outfit-panel {
+    left: calc(12px + var(--sl)); top: calc(92px + var(--st)); bottom: auto;
+    max-height: calc(100% - 120px - var(--st) - var(--sb)); overflow-y: auto; touch-action: pan-y;
+  }
+  html.touch #outfit-items { max-height: none; overflow: visible; }
 </style>
 </head>
 <body>
-<canvas id="stage" tabindex="0"></canvas>
+<div id="app">
+  <canvas id="stage" tabindex="0"></canvas>
 
-<div id="top" class="hud">
-  <div class="pill name">猫 meme 球</div>
-  <div class="pill">速度 <span id="speed">0.0</span></div>
-</div>
-
-<div id="bottom" class="hud">
-  <div id="pick">
-    <div id="cat-list" class="pill seg" role="group" aria-label="角色"></div>
-    <button id="outfit-btn" class="pill" type="button" aria-haspopup="true" aria-expanded="false" title="给当前角色换装扮">装扮</button>
+  <div id="top" class="hud">
+    <div class="pill name">猫 meme 球</div>
+    <div class="pill">速度 <span id="speed">0.0</span></div>
   </div>
-  <div id="hint" class="pill">
-    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 走路（连按两次同一键开始滚）</span>
-    <span>鼠标 视角</span>
-    <span><kbd>空格</kbd> 跳跃（按住跳得更高）</span>
-    <span>滚轮 缩放</span>
-    <span><kbd>1</kbd><kbd>2</kbd> 切换场景</span>
-    <span><kbd>C</kbd> 切换角色</span>
+
+  <div id="bottom" class="hud">
+    <div id="pick">
+      <div id="cat-list" class="pill seg" role="group" aria-label="角色"></div>
+      <button id="outfit-btn" class="pill" type="button" aria-haspopup="true" aria-expanded="false" title="给当前角色换装扮">装扮</button>
+    </div>
+    <div id="hint" class="pill">
+      <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 走路（连按两次同一键开始滚）</span>
+      <span>鼠标 视角</span>
+      <span><kbd>空格</kbd> 跳跃（按住跳得更高）</span>
+      <span>滚轮 缩放</span>
+      <span><kbd>1</kbd><kbd>2</kbd> 切换场景</span>
+      <span><kbd>C</kbd> 切换角色</span>
+    </div>
   </div>
-</div>
 
-<div id="outfit-panel" class="hud" hidden>
-  <div class="head">
-    <span class="title">装扮 · <span id="outfit-cat"></span></span>
-    <div id="outfit-series" class="seg" role="group" aria-label="系列"></div>
+  <div id="outfit-panel" class="hud" hidden>
+    <div class="head">
+      <span class="title">装扮 · <span id="outfit-cat"></span></span>
+      <div id="outfit-series" class="seg" role="group" aria-label="系列"></div>
+    </div>
+    <div id="outfit-items" role="group" aria-label="衣服"></div>
   </div>
-  <div id="outfit-items" role="group" aria-label="衣服"></div>
+
+  <div id="lock-tip" class="hud pill">点击画面，用鼠标控制视角（Esc 释放）</div>
+
+  <div id="scenes" class="hud">
+    <button id="reroll" type="button" title="换一批随机障碍（R）">换一批</button>
+    <div id="scene-list" class="pill seg" role="group" aria-label="场景"></div>
+  </div>
+
+  <div id="hint-touch" class="hud pill">摇杆移动 · 推到外圈滚 · 按钮跳跃 · 滑动屏幕转视角</div>
+  <div id="stick" aria-hidden="true"><div id="stick-knob"></div></div>
+  <button id="jump" type="button" aria-label="跳跃">跳</button>
+
+  <div id="fail" hidden></div>
 </div>
-
-<div id="lock-tip" class="hud pill">点击画面，用鼠标控制视角（Esc 释放）</div>
-
-<div id="scenes" class="hud">
-  <button id="reroll" type="button" title="换一批随机障碍（R）">换一批</button>
-  <div id="scene-list" class="pill seg" role="group" aria-label="场景"></div>
-</div>
-
-<div id="fail" hidden></div>
 
 <script>/*__BUNDLE__*/</script>
 </body>

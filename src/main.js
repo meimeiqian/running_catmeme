@@ -9,6 +9,7 @@ import { BALL_RADIUS, createBall, stepBall, castCameraRay, obstacleDistance } fr
 import { Cat, CHARACTERS, bakeBodyTexture, loadImage } from './cat.js';
 import { IDLE_DELAY, ACTS } from './idle.js';
 import { createFace } from './face.js';
+import { createTouchControls, LOOK_SPEED } from './touch.js';
 import { OUTFIT_SERIES, findOutfit, buildOutfit } from './outfit.js';
 import { Trail, Sparks, makeGlowTexture } from './trail.js';
 import { SCENES, DEFAULT_SCENE } from './scene/index.js';
@@ -58,7 +59,11 @@ const lerpAngle = (a, b, t) => {
 };
 const rand = (a, b) => a + Math.random() * (b - a);
 
+const app = document.getElementById('app');
 const canvas = document.getElementById('stage');
+const stickEl = document.getElementById('stick');
+const knobEl = document.getElementById('stick-knob');
+const jumpEl = document.getElementById('jump');
 const speedEl = document.getElementById('speed');
 const lockTip = document.getElementById('lock-tip');
 const failEl = document.getElementById('fail');
@@ -111,6 +116,9 @@ const camTarget = new THREE.Vector3(0, BALL_RADIUS, 0);
 // 随机种子：网址里带 ?seed=数字 时固定布局，否则每次打开都随机
 const seedParam = Number.parseInt(new URLSearchParams(window.location.search).get('seed') ?? '', 10);
 let seed = Number.isFinite(seedParam) ? seedParam : Math.floor(Math.random() * 0x7fffffff);
+// 调试用：?touch=1 强制显示触控界面，?rot=1 强制把界面转成横屏（平时竖着拿手机才会转）
+const forceTouch = /[?&]touch=1\b/.test(window.location.search);
+const forceRot = /[?&]rot=1\b/.test(window.location.search);
 
 const instances = new Map(); // 场景实例缓存：切回来时不用重建
 let current = null;
@@ -128,6 +136,19 @@ scene.add(glowLight);
 const ball = createBall();
 const input = { x: 0, z: 0, jumpHeld: false, jumpPressed: false, boost: false };
 const events = [];
+
+// —— 触控（手机横屏）：左下摇杆移动、右下按钮跳跃、在画面上滑动转视角 ——
+const touch = createTouchControls({
+  stick: stickEl,
+  knob: knobEl,
+  jump: jumpEl,
+  canvas,
+  onLook: (dx, dy) => {
+    view.yaw -= dx * LOOK_SPEED;
+    view.pitch = clamp(view.pitch + dy * LOOK_SPEED, 0.04, 1.45);
+  },
+  onGrab: () => setOutfitPanelOpen(false),
+});
 let facing = 0; // 猫的朝向（0 = 面向 +Z，也就是初始相机方向）
 const cats = new Map(); // 角色实例：加载时全部建好，切换时只切 visible
 let cat = null; // 当前角色
@@ -439,7 +460,52 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
-window.addEventListener('blur', () => keys.clear());
+window.addEventListener('blur', () => {
+  keys.clear();
+  touch.release();
+});
+
+// —— 触控界面的启用与横屏 ——
+// 手机 / 平板一开始就启用；带触摸屏的电脑等到真的用手指碰了再切（键盘和鼠标照常可用）
+function enableTouch() {
+  if (touch.state.on) return;
+  touch.enable();
+  updateLayout();
+}
+window.addEventListener(
+  'pointerdown',
+  (e) => {
+    if (e.pointerType === 'touch') enableTouch();
+  },
+  true,
+);
+document.addEventListener('contextmenu', (e) => {
+  if (touch.state.on) e.preventDefault(); // 长按不要弹出菜单
+});
+document.addEventListener('gesturestart', (e) => e.preventDefault()); // iOS：不让双指缩放页面
+
+// 第一次手指抬起时（浏览器只在这种时候才允许全屏）尝试全屏 + 锁定横屏；
+// 浏览器不支持或拒绝时不用管：竖着拿手机，样式会把整个界面转成横屏。
+let askedLandscape = false;
+async function lockLandscape() {
+  if (askedLandscape) return;
+  askedLandscape = true;
+  try {
+    if (!document.fullscreenElement && typeof document.documentElement.requestFullscreen === 'function') {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    }
+  } catch {
+    /* 不让全屏 */
+  }
+  try {
+    if (screen.orientation && typeof screen.orientation.lock === 'function') await screen.orientation.lock('landscape');
+  } catch {
+    /* 不让锁定方向 */
+  }
+}
+window.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch') lockLandscape();
+});
 
 function readInput() {
   const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
@@ -449,17 +515,27 @@ function readInput() {
   // 相机在目标的 (sin, cos) 方向上：前 = (-sin, -cos)，右 = (cos, -sin)
   let x = -sin * f + cos * r;
   let z = -cos * f - sin * r;
+  // 触控摇杆：x 右、y 前，按推杆的幅度走（推得浅走得慢）
+  const s = touch.state.stick;
+  if (s.x !== 0 || s.y !== 0) {
+    x = cos * s.x - sin * s.y;
+    z = -sin * s.x - cos * s.y;
+  }
   const l = Math.hypot(x, z);
-  if (l > 1e-6) {
+  if (l > 1) {
     x /= l;
     z /= l;
-  } else {
+  } else if (l < 1e-6) {
     x = 0;
     z = 0;
   }
   input.x = x;
   input.z = z;
-  input.jumpHeld = keys.has('Space');
+  input.jumpHeld = keys.has('Space') || touch.state.jumpHeld;
+  if (touch.state.jumpPressed) {
+    input.jumpPressed = true;
+    touch.state.jumpPressed = false;
+  }
 }
 
 // —— 鼠标：点击画面锁定指针后直接转视角；未锁定时按住拖动也能转 ——
@@ -468,6 +544,7 @@ const DRAG_TIP = '按住鼠标拖动可转动视角';
 let locked = false;
 let dragging = false;
 canvas.addEventListener('mousedown', () => {
+  if (touch.state.on) return; // 触控界面下画面上的滑动由 touch.js 接管
   dragging = true;
   setOutfitPanelOpen(false); // 点画面就收起装扮面板
 });
@@ -475,6 +552,7 @@ window.addEventListener('mouseup', () => {
   dragging = false;
 });
 canvas.addEventListener('click', () => {
+  if (touch.state.on) return;
   if (document.pointerLockElement === canvas || !canvas.requestPointerLock) {
     if (!canvas.requestPointerLock) lockTip.textContent = DRAG_TIP;
     return;
@@ -496,7 +574,7 @@ document.addEventListener('pointerlockchange', () => {
   lockTip.classList.toggle('hidden', locked);
 });
 document.addEventListener('mousemove', (e) => {
-  if (!locked && !dragging) return;
+  if (touch.state.on || (!locked && !dragging)) return;
   view.yaw -= e.movementX * 0.0026;
   view.pitch = clamp(view.pitch + e.movementY * 0.0026, 0.04, 1.45);
 });
@@ -511,14 +589,23 @@ canvas.addEventListener(
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function resize() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
+  // 竖着拿手机时界面整体转了 90°（html.rot）：画布按界面容器自己的宽高渲染
+  const w = app.clientWidth || window.innerWidth;
+  const h = app.clientHeight || window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
-window.addEventListener('resize', resize);
-resize();
+
+/** 竖着拿手机时把整个界面转成横屏显示（样式见 index.template.html 的 html.rot）。 */
+function updateLayout() {
+  const portrait = window.innerHeight > window.innerWidth;
+  document.documentElement.classList.toggle('rot', touch.state.on && (forceRot || portrait));
+  resize();
+}
+window.addEventListener('resize', updateLayout);
+window.addEventListener('orientationchange', updateLayout);
+updateLayout();
 
 // —— 事件 → 视觉反馈 ——
 const debug = { paused: false, log: [] };
@@ -686,7 +773,7 @@ function advance(dt) {
   } else {
     releasedFor = 0;
   }
-  input.boost = movePhase === 2;
+  input.boost = movePhase === 2 || touch.state.stick.roll; // 键盘：连按两次；触控：摇杆推到外圈
   acc += dt;
   while (acc >= STEP) {
     stepBall(ball, input, STEP, current.world, events);
@@ -737,6 +824,7 @@ async function init() {
     cats.set(def.id, c);
   }
   buildOutfitPanel();
+  if (forceTouch || (window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches)) enableTouch();
   // 网址的 # 后面是 #场景/角色/衣服，三段都可以省略
   const [sceneId, catId, outfitId] = window.location.hash.slice(1).split('/');
   setCharacter(catId || CHARACTERS[0].id);
@@ -763,6 +851,7 @@ async function init() {
     debug,
     idle,
     faces,
+    touch,
     setScene,
     setCharacter,
     setOutfit,
